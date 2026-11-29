@@ -226,10 +226,10 @@ export class AivoraApiService {
     if (this.bootstrapPromise) return this.bootstrapPromise;
 
     this.bootstrapPromise = (async () => {
-      await this.restoreWebSession();
-
       // Never probe /local-api/* on non-localhost origins (e.g. GitHub Pages) to avoid 404 noise.
+      // Only restore browser web session (Identra aivora-web) outside localhost; localhost uses local-api (aivora-local).
       if (!this.isLocalHost) {
+        await this.restoreWebSession();
         this.localRuntimeOnline.set(false);
         if (this.authSession().mode === 'remote' && this.authSession().token) {
           await this.loadCloudCatalog().catch(() => undefined);

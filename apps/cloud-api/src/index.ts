@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AIVORA_APP_VERSION, AIVORA_SYNC_PROTOCOL_VERSION } from '@aivora/contracts';
-import { signJwtHs256, verifyJwtHs256, verifyPbkdf2Password, type CloudEnv } from './auth.js';
+import { verifyIdentraAccessToken, type CloudEnv } from './auth.js';
 
 type Variables = {
   user: { id: string; email: string; name: string };
@@ -41,60 +41,10 @@ app.get('/api/version', (c) =>
   })
 );
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-});
-
-app.post('/api/auth/login', async (c) => {
-  const parsed = loginSchema.safeParse(await c.req.json());
-  if (!parsed.success) {
-    return c.json({ error: { code: 'VALIDATION', message: 'Credenciales inválidas.' } }, 400);
-  }
-
-  const email = parsed.data.email.trim().toLowerCase();
-  const ownerEmail = (c.env.OWNER_EMAIL || '').trim().toLowerCase();
-  if (!ownerEmail || email !== ownerEmail) {
-    return c.json({ mode: 'local_only' });
-  }
-
-  const validPwd = await verifyPbkdf2Password(parsed.data.password, c.env.OWNER_PASSWORD_HASH || '');
-  if (!validPwd) {
-    return c.json({ error: { code: 'UNAUTHORIZED', message: 'Contraseña incorrecta.' } }, 401);
-  }
-
-  let user = await c.env.DB.prepare('SELECT id, email, name FROM users WHERE email = ?')
-    .bind(email)
-    .first<{ id: string; email: string; name: string }>();
-
-  if (!user) {
-    const id = crypto.randomUUID();
-    const name = email.split('@')[0];
-    await c.env.DB.prepare('INSERT INTO users (id, email, name, created_at) VALUES (?, ?, ?, ?)')
-      .bind(id, email, name, new Date().toISOString())
-      .run();
-    user = { id, email, name };
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  const exp = now + 60 * 60 * 24 * 30; // 30 days
-  const token = await signJwtHs256(
-    { iss: 'aivora-api', sub: user.id, email: user.email, name: user.name, iat: now, exp },
-    c.env.AUTH_JWT_SECRET
-  );
-
-  return c.json({
-    mode: 'remote',
-    token,
-    expiresAt: new Date(exp * 1000).toISOString(),
-    user,
-  });
-});
-
-// Auth middleware for all protected /api/* routes
+// Auth middleware for all protected /api/* routes (verificación local Ed25519 JWKS de Identra)
 app.use('/api/*', async (c, next) => {
   const path = c.req.path;
-  if (path === '/api/health' || path === '/api/version' || path === '/api/auth/login') {
+  if (path === '/api/health' || path === '/api/version') {
     return next();
   }
 
@@ -104,12 +54,36 @@ app.use('/api/*', async (c, next) => {
     return c.json({ error: { code: 'UNAUTHORIZED', message: 'Token requerido.' } }, 401);
   }
 
-  const payload = await verifyJwtHs256(match[1], c.env.AUTH_JWT_SECRET);
-  if (!payload || payload.email.toLowerCase() !== (c.env.OWNER_EMAIL || '').toLowerCase()) {
+  const issuer = (c.env.IDENTRA_ISSUER || '').trim();
+  const jwksUrl = (c.env.IDENTRA_JWKS_URL || '').trim();
+  const audience = (c.env.IDENTRA_AUDIENCE || '').trim();
+  if (!issuer || !jwksUrl || !audience) {
+    return c.json(
+      { error: { code: 'SERVER_MISCONFIGURED', message: 'Falta configuración pública de Identra.' } },
+      500,
+    );
+  }
+
+  const claims = await verifyIdentraAccessToken(match[1], { issuer, jwksUrl, audience });
+  if (!claims) {
     return c.json({ error: { code: 'UNAUTHORIZED', message: 'Sesión inválida o expirada.' } }, 401);
   }
 
-  c.set('user', { id: payload.sub, email: payload.email, name: payload.name });
+  const ownerEmail = (c.env.OWNER_EMAIL || `${claims.sub}@identra.local`).trim().toLowerCase();
+  let user = await c.env.DB.prepare('SELECT id, email, name FROM users WHERE email = ?')
+    .bind(ownerEmail)
+    .first<{ id: string; email: string; name: string }>();
+
+  if (!user) {
+    const id = crypto.randomUUID();
+    const name = ownerEmail.split('@')[0] || 'Propietario';
+    await c.env.DB.prepare('INSERT INTO users (id, email, name, created_at) VALUES (?, ?, ?, ?)')
+      .bind(id, ownerEmail, name, new Date().toISOString())
+      .run();
+    user = { id, email: ownerEmail, name };
+  }
+
+  c.set('user', user);
   await next();
 });
 

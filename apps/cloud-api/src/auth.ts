@@ -1,38 +1,39 @@
 export interface CloudEnv {
   DB: D1Database;
-  OWNER_EMAIL: string;
+  OWNER_EMAIL?: string;
   ALLOWED_ORIGINS?: string;
-  OWNER_PASSWORD_HASH: string;
-  AUTH_JWT_SECRET: string;
+  IDENTRA_ISSUER: string;
+  IDENTRA_JWKS_URL: string;
+  IDENTRA_AUDIENCE: string;
 }
 
-export interface JwtPayload {
+export interface IdentraClaims {
   iss: string;
   sub: string;
-  email: string;
-  name: string;
+  aud: string | string[];
   iat: number;
+  nbf?: number;
   exp: number;
+  jti: string;
+  sid: string;
+  client_id: string;
+  scope: string;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+interface PublicEd25519Jwk {
+  kty: string;
+  crv: string;
+  x: string;
+  kid: string;
+  alg?: string;
 }
 
-function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const JWKS_REFRESH_COOLDOWN_MS = 10 * 1000;
+const REQUIRED_SCOPE = 'aivora:access';
 
-function base64UrlEncode(input: Uint8Array | string): string {
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+let jwksCache: { url: string; keys: Map<string, CryptoKey>; fetchedAtMs: number } | null = null;
+let lastJwksAttemptMs = 0;
 
 function base64UrlDecode(str: string): Uint8Array<ArrayBuffer> {
   const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
@@ -42,80 +43,82 @@ function base64UrlDecode(str: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export async function verifyPbkdf2Password(password: string, stored: string): Promise<boolean> {
-  const parts = stored.split('$');
-  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
-  const iterations = Number(parts[1]);
-  const salt = hexToBytes(parts[2]);
-  const expected = hexToBytes(parts[3]);
+async function fetchJwksKeys(jwksUrl: string): Promise<Map<string, CryptoKey>> {
+  lastJwksAttemptMs = Date.now();
+  const res = await fetch(jwksUrl, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`JWKS fetch failed (${res.status}).`);
+  const body = (await res.json()) as { keys?: PublicEd25519Jwk[] };
+  if (!body || !Array.isArray(body.keys)) throw new Error('Invalid JWKS response.');
 
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits']
-  );
-
-  const derived = new Uint8Array(
-    await crypto.subtle.deriveBits(
-      { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
-      keyMaterial,
-      expected.length * 8
-    )
-  );
-
-  if (derived.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < derived.length; i++) diff |= derived[i] ^ expected[i];
-  return diff === 0;
+  const map = new Map<string, CryptoKey>();
+  for (const jwk of body.keys) {
+    if (jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && jwk.kid && (!jwk.alg || jwk.alg === 'EdDSA')) {
+      const key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify']);
+      map.set(jwk.kid, key);
+    }
+  }
+  jwksCache = { url: jwksUrl, keys: map, fetchedAtMs: Date.now() };
+  return map;
 }
 
-export async function signJwtHs256(payload: JwtPayload, secret: string): Promise<string> {
-  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const body = base64UrlEncode(JSON.stringify(payload));
-  const data = `${header}.${body}`;
-
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
-  return `${data}.${base64UrlEncode(sig)}`;
+async function resolvePublicKey(jwksUrl: string, kid: string): Promise<CryptoKey | null> {
+  const now = Date.now();
+  if (jwksCache && jwksCache.url === jwksUrl && now - jwksCache.fetchedAtMs < JWKS_CACHE_TTL_MS) {
+    const hit = jwksCache.keys.get(kid);
+    if (hit) return hit;
+    if (now - lastJwksAttemptMs < JWKS_REFRESH_COOLDOWN_MS) return null;
+  }
+  const fresh = await fetchJwksKeys(jwksUrl);
+  return fresh.get(kid) ?? null;
 }
 
-export async function verifyJwtHs256(token: string, secret: string): Promise<JwtPayload | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [header, body, sigPart] = parts;
-
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['verify']
-  );
-
-  const valid = await crypto.subtle.verify(
-    'HMAC',
-    key,
-    base64UrlDecode(sigPart),
-    new TextEncoder().encode(`${header}.${body}`)
-  );
-  if (!valid) return null;
-
+/**
+ * Verifica localmente un Access Token Ed25519 (`EdDSA`, `typ: at+jwt`) emitido por Identra
+ * para la audiencia `aivora-api` con el scope `aivora:access`. Sin secretos compartidos.
+ */
+export async function verifyIdentraAccessToken(
+  token: string,
+  config: { issuer: string; jwksUrl: string; audience: string },
+): Promise<IdentraClaims | null> {
   try {
-    const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(body))) as JwtPayload;
-    if (payload.iss !== 'aivora-api') return null;
-    if (payload.exp <= Math.floor(Date.now() / 1000)) return null;
-    return payload;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [headerB64, payloadB64, sigB64] = parts;
+    if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+    const header = JSON.parse(new TextDecoder().decode(base64UrlDecode(headerB64))) as {
+      alg?: string;
+      typ?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'EdDSA' || header.typ !== 'at+jwt' || !header.kid) return null;
+
+    const publicKey = await resolvePublicKey(config.jwksUrl, header.kid);
+    if (!publicKey) return null;
+
+    const valid = await crypto.subtle.verify(
+      'Ed25519',
+      publicKey,
+      base64UrlDecode(sigB64),
+      new TextEncoder().encode(`${headerB64}.${payloadB64}`),
+    );
+    if (!valid) return null;
+
+    const claims = JSON.parse(
+      new TextDecoder().decode(base64UrlDecode(payloadB64)),
+    ) as IdentraClaims;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (claims.iss !== config.issuer.replace(/\/+$/, '')) return null;
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (!audiences.includes(config.audience)) return null;
+    if (typeof claims.exp !== 'number' || claims.exp <= nowSec - 5) return null;
+    if (typeof claims.nbf === 'number' && claims.nbf > nowSec + 5) return null;
+
+    const scopes = (claims.scope ?? '').trim().split(/\s+/).filter(Boolean);
+    if (!scopes.includes(REQUIRED_SCOPE)) return null;
+
+    return claims;
   } catch {
     return null;
   }
 }
-
-export { bytesToHex };

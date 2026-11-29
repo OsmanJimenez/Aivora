@@ -63,7 +63,25 @@ export class SyncClientService {
     );
   }
 
+  private getIdentraUrl(): string {
+    return (process.env['IDENTRA_API_URL'] || 'https://identra-api.osmanjimenez.dev')
+      .trim()
+      .replace(/\/+$/, '');
+  }
+
   logout(): void {
+    const refreshToken = this.db.getSetting<string>('identraRefreshToken');
+    if (refreshToken) {
+      fetch(`${this.getIdentraUrl()}/api/v1/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Identra-Client': 'aivora-local',
+        },
+        body: JSON.stringify({ clientId: 'aivora-local', refreshToken }),
+      }).catch(() => undefined);
+      this.db.setSetting('identraRefreshToken', null);
+    }
     this.db.setSetting('authSession', {
       mode: 'local',
       token: null,
@@ -78,7 +96,6 @@ export class SyncClientService {
     const baseUrl = this.getCloudUrl();
     const cleanEmail = email.trim().toLowerCase();
 
-    // Trazena-style dual-mode auth: if no remote API URL is configured, sign into local vault mode seamlessly
     if (!baseUrl) {
       const localSession: AuthSession = {
         mode: 'local',
@@ -95,52 +112,114 @@ export class SyncClientService {
       return localSession;
     }
 
-    const res = await fetch(`${baseUrl}/api/auth/login`, {
+    const deviceId = this.db.getSetting<string>('deviceId') ?? 'aivora-local-device';
+    const res = await fetch(`${this.getIdentraUrl()}/api/v1/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, password }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Identra-Client': 'aivora-local',
+      },
+      body: JSON.stringify({
+        clientId: 'aivora-local',
+        identifier: cleanEmail,
+        password,
+        scope: 'profile aivora:access identra:self',
+        device: { key: deviceId, name: this.getDeviceName(), platform: 'desktop' },
+      }),
     });
+
+    if (res.status === 401 || res.status === 403) {
+      const localSession: AuthSession = {
+        mode: 'local',
+        token: null,
+        expiresAt: null,
+        user: {
+          id: `local-${cleanEmail}`,
+          email: cleanEmail,
+          name: cleanEmail.split('@')[0] || 'Usuario local',
+        },
+      };
+      this.db.setSetting('identraRefreshToken', null);
+      this.db.setSetting('authSession', localSession);
+      this.db.logOperation('auth.login', 'completed', `Modo bóveda local activo (${cleanEmail})`);
+      return localSession;
+    }
 
     if (!res.ok) {
       const errBody = await res.text();
-      throw new Error(`Error de autenticación remota (${res.status}): ${errBody}`);
+      throw new Error(`Error de autenticación en Identra (${res.status}): ${errBody}`);
     }
 
     const data = (await res.json()) as {
-      mode: 'remote' | 'local_only';
-      token?: string;
-      expiresAt?: string;
-      user?: { id: string; email: string; name: string };
+      accessToken: string;
+      expiresAt: string;
+      refreshToken?: string;
+      identity: { id: string; username: string; displayName: string; email: string | null };
     };
 
-    const session: AuthSession =
-      data.mode === 'remote' && data.token && data.user
-        ? {
-            mode: 'remote',
-            token: data.token,
-            expiresAt: data.expiresAt ?? null,
-            user: data.user,
-          }
-        : {
-            mode: 'local',
-            token: null,
-            expiresAt: null,
-            user: {
-              id: `local-${cleanEmail}`,
-              email: cleanEmail,
-              name: cleanEmail.split('@')[0] || 'Usuario local',
-            },
-          };
+    if (data.refreshToken) {
+      this.db.setSetting('identraRefreshToken', data.refreshToken);
+    }
+
+    const session: AuthSession = {
+      mode: 'remote',
+      token: data.accessToken,
+      expiresAt: data.expiresAt,
+      user: {
+        id: data.identity.id,
+        email: data.identity.email ?? cleanEmail,
+        name: data.identity.displayName || data.identity.username,
+      },
+    };
 
     this.db.setSetting('authSession', session);
     this.db.logOperation(
       'auth.login',
       'completed',
-      session.mode === 'remote'
-        ? `Propietario autenticado (${session.user?.email})`
-        : `Modo bóveda local activo (${cleanEmail})`
+      `Propietario autenticado vía Identra (${session.user?.email})`,
     );
     return session;
+  }
+
+  private async ensureFreshAccessToken(session: AuthSession): Promise<string> {
+    if (session.token && session.expiresAt && Date.parse(session.expiresAt) - Date.now() > 60_000) {
+      return session.token;
+    }
+
+    const refreshToken = this.db.getSetting<string>('identraRefreshToken');
+    if (!refreshToken) {
+      throw new Error('Tu sesión de Identra expiró. Inicia sesión nuevamente.');
+    }
+
+    const res = await fetch(`${this.getIdentraUrl()}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Identra-Client': 'aivora-local',
+      },
+      body: JSON.stringify({ clientId: 'aivora-local', refreshToken }),
+    });
+
+    if (!res.ok) {
+      this.db.setSetting('identraRefreshToken', null);
+      throw new Error('Tu sesión de Identra fue revocada o expiró. Inicia sesión nuevamente.');
+    }
+
+    const data = (await res.json()) as {
+      accessToken: string;
+      expiresAt: string;
+      refreshToken?: string;
+    };
+    if (data.refreshToken) {
+      this.db.setSetting('identraRefreshToken', data.refreshToken);
+    }
+    const updated: AuthSession = {
+      ...session,
+      token: data.accessToken,
+      expiresAt: data.expiresAt,
+    };
+    this.db.setSetting('authSession', updated);
+    return data.accessToken;
   }
 
   listSessions(): SyncSessionRecord[] {
@@ -241,10 +320,11 @@ export class SyncClientService {
       throw new Error('Inicia sesión como propietario autorizado para subir o bajar cambios con Cloudflare.');
     }
 
+    const freshToken = await this.ensureFreshAccessToken(session);
     const deviceId = this.db.getSetting<string>('deviceId') ?? 'local-device';
     const headers = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.token}`,
+      Authorization: `Bearer ${freshToken}`,
     };
 
     const uploadedItems: SyncSessionItem[] = [];

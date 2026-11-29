@@ -15,4 +15,7 @@ migrations_dir = "migrations"
 
 [vars]
 OWNER_EMAIL = "osmanjimenez.dev@gmail.com"
+IDENTRA_ISSUER = "https://identra-api.osmanjimenez.dev"
+IDENTRA_JWKS_URL = "https://identra-api.osmanjimenez.dev/.well-known/jwks.json"
+IDENTRA_AUDIENCE = "aivora-api"
 ALLOWED_ORIGINS = "http://localhost:4316,https://osmanjimenez.github.io,https://aivora.osmanjimenez.dev"

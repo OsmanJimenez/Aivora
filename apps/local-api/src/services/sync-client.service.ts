@@ -129,20 +129,10 @@ export class SyncClientService {
     });
 
     if (res.status === 401 || res.status === 403) {
-      const localSession: AuthSession = {
-        mode: 'local',
-        token: null,
-        expiresAt: null,
-        user: {
-          id: `local-${cleanEmail}`,
-          email: cleanEmail,
-          name: cleanEmail.split('@')[0] || 'Usuario local',
-        },
-      };
-      this.db.setSetting('identraRefreshToken', null);
-      this.db.setSetting('authSession', localSession);
-      this.db.logOperation('auth.login', 'completed', `Modo bóveda local activo (${cleanEmail})`);
-      return localSession;
+      const errData = (await res.json().catch(() => ({}))) as { detail?: string; title?: string };
+      throw new Error(
+        errData.detail || errData.title || 'Credenciales inválidas o cuenta sin acceso a Aivora en Identra.',
+      );
     }
 
     if (!res.ok) {

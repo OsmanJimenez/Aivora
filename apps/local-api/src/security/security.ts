@@ -76,12 +76,16 @@ export function loopbackSecurityMiddleware(port: number): MiddlewareHandler {
   const allowedHosts = new Set([
     `localhost:${port}`,
     `127.0.0.1:${port}`,
+    'localhost:4316',
+    '127.0.0.1:4316',
     'localhost',
     '127.0.0.1',
   ]);
   const allowedOrigins = new Set([
     `http://localhost:${port}`,
     `http://127.0.0.1:${port}`,
+    'http://localhost:4316',
+    'http://127.0.0.1:4316',
     'http://localhost:4200',
     'http://127.0.0.1:4200',
   ]);

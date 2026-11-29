@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "feature-builder",
+  "displayName": "Feature Builder",
+  "version": "1.0.0",
+  "category": "software-engineering",
+  "tags": ["delivery", "architecture", "fullstack"],
+  "dependencies": [
+    {
+      "type": "archetype",
+      "id": "software-architect",
+      "version": "^1.0.0",
+      "relationship": "required"
+    },
+    {
+      "type": "archetype",
+      "id": "ui-ux-designer",
+      "version": "^1.0.0",
+      "relationship": "recommended"
+    },
+    {
+      "type": "rule",
+      "id": "reuse-first",
+      "version": "^1.0.0",
+      "relationship": "required"
+    },
+    {
+      "type": "knowledge",
+      "id": "angular-knowledge",
+      "version": "^1.0.0",
+      "relationship": "optional"
+    }
+  ],
+  "embedded": {
+    "workflows": "references/workflows/"
+  },
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read", "filesystem-write"]
+  },
+  "permissions": ["workspace:read", "workspace:write"],
+  "distribution": {
+    "classification": "private",
+    "syncPolicy": "remote-authorized"
+  }
+}

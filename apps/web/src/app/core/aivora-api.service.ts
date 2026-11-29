@@ -1,0 +1,796 @@
+import { inject, Injectable, signal, computed } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
+import type {
+  AgentClientInfo,
+  AuthSession,
+  BatchInstallationPlan,
+  BatchInstallationResult,
+  CompiledPromptResult,
+  CompositionHistoryEntry,
+  CompositionTemplate,
+  DiffReport,
+  EmbeddedResourceItem,
+  HealthOverview,
+  InstallationPlan,
+  InstallationRecord,
+  LocalProject,
+  McpServerConfig,
+  OperationLogEntry,
+  Organization,
+  ResourceFileEntry,
+  ResourceRecord,
+  ResourceRelation,
+  ResourceType,
+  ResourceVersion,
+  SyncPolicy,
+  SyncStatusOverview,
+  TaskSpecification,
+  WorkingCopyRecord,
+} from '@aivora/contracts';
+
+export interface ResourceDetailPayload {
+  resource: ResourceRecord;
+  versions: ResourceVersion[];
+  relations: { outgoing: ResourceRelation[]; incoming: ResourceRelation[] };
+  files: ResourceFileEntry[];
+  embeddedResources: EmbeddedResourceItem[];
+  installations: InstallationRecord[];
+}
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export interface SyncSessionRecord {
+  id: string;
+  direction: 'push' | 'pull' | 'both';
+  status: 'completed' | 'partial_conflict' | 'error';
+  uploaded: { entityId: string; label: string; action: string }[];
+  downloaded: { entityId: string; label: string; action: string }[];
+  conflictsCount: number;
+  errorMessage: string | null;
+  finishedAt: string;
+}
+
+export type SyncStatusWithDevice = SyncStatusOverview & {
+  deviceName?: string;
+  session?: AuthSession;
+};
+
+@Injectable({ providedIn: 'root' })
+export class AivoraApiService {
+  private readonly http = inject(HttpClient);
+  private readonly base = '/local-api';
+
+  readonly localRuntimeOnline = signal<boolean>(true);
+  readonly organizations = signal<Organization[]>([]);
+  readonly activeOrgId = signal<string | null>(null);
+  readonly health = signal<HealthOverview | null>(null);
+  readonly theme = signal<ThemeMode>('system');
+  readonly globalSearch = signal<string>('');
+  readonly authSession = signal<AuthSession>({
+    mode: 'local',
+    token: null,
+    expiresAt: null,
+    user: null,
+  });
+  readonly syncStatus = signal<SyncStatusWithDevice | null>(null);
+  readonly syncRunning = signal<boolean>(false);
+  readonly syncPhase = signal<string | null>(null);
+
+  readonly activeOrganization = computed(() => {
+    const id = this.activeOrgId();
+    return this.organizations().find((o) => o.id === id) ?? null;
+  });
+
+  readonly effectiveTheme = computed<'light' | 'dark'>(() => {
+    const t = this.theme();
+    if (t === 'light' || t === 'dark') return t;
+    return typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+  });
+
+  constructor() {
+    this.initTheme();
+  }
+
+  private initTheme(): void {
+    const saved = (localStorage.getItem('aivora_theme') as ThemeMode | null) ?? 'system';
+    this.setTheme(saved);
+  }
+
+  setTheme(mode: ThemeMode): void {
+    this.theme.set(mode);
+    localStorage.setItem('aivora_theme', mode);
+    document.documentElement.setAttribute('data-atr-theme', mode);
+  }
+
+  toggleTheme(): void {
+    this.setTheme(this.effectiveTheme() === 'dark' ? 'light' : 'dark');
+  }
+
+  cycleTheme(): void {
+    const order: ThemeMode[] = ['light', 'dark', 'system'];
+    const idx = order.indexOf(this.theme());
+    this.setTheme(order[(idx + 1) % order.length]);
+  }
+
+  renderSafeMarkdown(md: string): string {
+    const cleaned = (md || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+    const rawHtml = marked.parse(cleaned, { async: false }) as string;
+    return DOMPurify.sanitize(rawHtml, {
+      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'style'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick'],
+    });
+  }
+
+  async bootstrap(): Promise<void> {
+    try {
+      const [health, orgs, syncStatus] = await Promise.all([
+        this.getHealth(),
+        this.listOrganizations(),
+        this.getSyncStatus(),
+      ]);
+      this.health.set(health);
+      this.organizations.set(orgs);
+      this.syncStatus.set(syncStatus);
+      if (syncStatus.session) {
+        this.authSession.set(syncStatus.session);
+      }
+      this.localRuntimeOnline.set(true);
+
+      const savedOrg = localStorage.getItem('aivora_active_org');
+      if (savedOrg && orgs.some((o) => o.id === savedOrg)) {
+        this.activeOrgId.set(savedOrg);
+      } else if (orgs.length > 0) {
+        this.selectOrganization(orgs[0].id);
+      }
+    } catch {
+      this.localRuntimeOnline.set(false);
+    }
+  }
+
+  selectOrganization(id: string | null): void {
+    this.activeOrgId.set(id);
+    if (id) localStorage.setItem('aivora_active_org', id);
+    else localStorage.removeItem('aivora_active_org');
+  }
+
+  // Health & Logs
+  getHealth(): Promise<HealthOverview> {
+    return firstValueFrom(this.http.get<HealthOverview>(`${this.base}/health`));
+  }
+
+  getLogs(): Promise<OperationLogEntry[]> {
+    return firstValueFrom(this.http.get<OperationLogEntry[]>(`${this.base}/logs`));
+  }
+
+  // Organizations
+  async listOrganizations(): Promise<Organization[]> {
+    const list = await firstValueFrom(this.http.get<Organization[]>(`${this.base}/organizations`));
+    this.organizations.set(list);
+    return list;
+  }
+
+  async createOrganization(body: {
+    name: string;
+    description?: string;
+    kind: Organization['kind'];
+    syncPolicy?: SyncPolicy;
+  }): Promise<Organization> {
+    const created = await firstValueFrom(
+      this.http.post<Organization>(`${this.base}/organizations`, body)
+    );
+    await this.listOrganizations();
+    this.selectOrganization(created.id);
+    return created;
+  }
+
+  async updateOrganization(
+    id: string,
+    body: { name?: string; description?: string; kind?: Organization['kind']; syncPolicy?: SyncPolicy }
+  ): Promise<Organization> {
+    const updated = await firstValueFrom(
+      this.http.patch<Organization>(`${this.base}/organizations/${id}`, body)
+    );
+    await this.listOrganizations();
+    return updated;
+  }
+
+  async deleteOrganization(id: string): Promise<void> {
+    await firstValueFrom(this.http.delete(`${this.base}/organizations/${id}`));
+    const list = await this.listOrganizations();
+    if (this.activeOrgId() === id) {
+      this.selectOrganization(list[0]?.id ?? null);
+    }
+  }
+
+  // Resources
+  listResources(params?: {
+    organizationId?: string;
+    type?: ResourceType;
+    q?: string;
+  }): Promise<ResourceRecord[]> {
+    const query = new URLSearchParams();
+    if (params?.organizationId) query.set('organizationId', params.organizationId);
+    if (params?.type) query.set('type', params.type);
+    if (params?.q) query.set('q', params.q);
+    const qs = query.toString();
+    return firstValueFrom(
+      this.http.get<ResourceRecord[]>(`${this.base}/resources${qs ? '?' + qs : ''}`)
+    );
+  }
+
+  getResourceDetail(id: string): Promise<ResourceDetailPayload> {
+    return firstValueFrom(this.http.get<ResourceDetailPayload>(`${this.base}/resources/${id}`));
+  }
+
+  getVersionFiles(id: string, version: string): Promise<ResourceFileEntry[]> {
+    return firstValueFrom(
+      this.http.get<ResourceFileEntry[]>(`${this.base}/resources/${id}/versions/${version}/files`)
+    );
+  }
+
+  readVersionFile(
+    id: string,
+    version: string,
+    path: string
+  ): Promise<{ content: string; isBinary: boolean; sha256: string }> {
+    return firstValueFrom(
+      this.http.get<{ content: string; isBinary: boolean; sha256: string }>(
+        `${this.base}/resources/${id}/versions/${version}/file?path=${encodeURIComponent(path)}`
+      )
+    );
+  }
+
+  diffVersions(id: string, from: string, to: string): Promise<DiffReport> {
+    return firstValueFrom(
+      this.http.get<DiffReport>(
+        `${this.base}/resources/${id}/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+      )
+    );
+  }
+
+  inspectZip(
+    file: File,
+    organizationId?: string,
+    namespace?: string
+  ): Promise<Record<string, unknown>> {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (organizationId) fd.append('organizationId', organizationId);
+    if (namespace) fd.append('namespace', namespace);
+    return firstValueFrom(
+      this.http.post<Record<string, unknown>>(`${this.base}/resources/import/inspect-zip`, fd)
+    );
+  }
+
+  inspectNewVersionForResource(
+    resourceId: string,
+    source: { file?: File; directoryPath?: string; workingCopyId?: string }
+  ): Promise<{
+    resource: ResourceRecord;
+    sourceLabel: string;
+    identityStatus: 'match' | 'idempotent' | 'immutable-conflict' | 'slug-mismatch';
+    preview: Record<string, unknown>;
+    diff: DiffReport;
+    embeddedDelta: {
+      added: EmbeddedResourceItem[];
+      removed: EmbeddedResourceItem[];
+      totalBefore: number;
+      totalAfter: number;
+    };
+    changelogContent: string | null;
+    installations: InstallationRecord[];
+  }> {
+    if (source.file) {
+      const fd = new FormData();
+      fd.append('file', source.file);
+      return firstValueFrom(
+        this.http.post<{
+          resource: ResourceRecord;
+          sourceLabel: string;
+          identityStatus: 'match' | 'idempotent' | 'immutable-conflict' | 'slug-mismatch';
+          preview: Record<string, unknown>;
+          diff: DiffReport;
+          embeddedDelta: {
+            added: EmbeddedResourceItem[];
+            removed: EmbeddedResourceItem[];
+            totalBefore: number;
+            totalAfter: number;
+          };
+          changelogContent: string | null;
+          installations: InstallationRecord[];
+        }>(`${this.base}/resources/${resourceId}/versions/inspect`, fd)
+      );
+    }
+    return firstValueFrom(
+      this.http.post<{
+        resource: ResourceRecord;
+        sourceLabel: string;
+        identityStatus: 'match' | 'idempotent' | 'immutable-conflict' | 'slug-mismatch';
+        preview: Record<string, unknown>;
+        diff: DiffReport;
+        embeddedDelta: {
+          added: EmbeddedResourceItem[];
+          removed: EmbeddedResourceItem[];
+          totalBefore: number;
+          totalAfter: number;
+        };
+        changelogContent: string | null;
+        installations: InstallationRecord[];
+      }>(`${this.base}/resources/${resourceId}/versions/inspect`, {
+        directoryPath: source.directoryPath,
+        workingCopyId: source.workingCopyId,
+      })
+    );
+  }
+
+  publishNewVersionForResource(
+    resourceId: string,
+    params: {
+      file?: File;
+      directoryPath?: string;
+      workingCopyId?: string;
+      version?: string;
+      changelog?: string;
+    }
+  ): Promise<{ resource: ResourceRecord; version: ResourceVersion }> {
+    if (params.file) {
+      const fd = new FormData();
+      fd.append('file', params.file);
+      if (params.version) fd.append('version', params.version);
+      if (params.changelog) fd.append('changelog', params.changelog);
+      return firstValueFrom(
+        this.http.post<{ resource: ResourceRecord; version: ResourceVersion }>(
+          `${this.base}/resources/${resourceId}/versions/publish`,
+          fd
+        )
+      );
+    }
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord; version: ResourceVersion }>(
+        `${this.base}/resources/${resourceId}/versions/publish`,
+        {
+          directoryPath: params.directoryPath,
+          workingCopyId: params.workingCopyId,
+          version: params.version,
+          changelog: params.changelog,
+        }
+      )
+    );
+  }
+
+  switchInstallationVersion(
+    installationId: string,
+    version: string,
+    overwriteUnmanaged = false
+  ): Promise<InstallationRecord> {
+    return firstValueFrom(
+      this.http.post<InstallationRecord>(
+        `${this.base}/installations/${installationId}/switch-version`,
+        { version, overwriteUnmanaged }
+      )
+    );
+  }
+
+  bulkInstallationAction(body: {
+    installationIds: string[];
+    action: 'verify' | 'update-version' | 'repair' | 'reinstall' | 'uninstall';
+    version?: string;
+  }): Promise<{
+    results: {
+      installationId: string;
+      agentId: string;
+      resourceDisplayName: string;
+      status: 'success' | 'error';
+      message: string;
+      installation?: InstallationRecord;
+    }[];
+    successCount: number;
+    failedCount: number;
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        results: {
+          installationId: string;
+          agentId: string;
+          resourceDisplayName: string;
+          status: 'success' | 'error';
+          message: string;
+          installation?: InstallationRecord;
+        }[];
+        successCount: number;
+        failedCount: number;
+      }>(`${this.base}/installations/bulk-action`, body)
+    );
+  }
+
+  importZip(params: {
+    file: File;
+    organizationId: string;
+    displayName?: string;
+    syncPolicy?: SyncPolicy;
+  }): Promise<{ resource: ResourceRecord }> {
+    const fd = new FormData();
+    fd.append('file', params.file);
+    fd.append('organizationId', params.organizationId);
+    if (params.displayName) fd.append('displayName', params.displayName);
+    if (params.syncPolicy) fd.append('syncPolicy', params.syncPolicy);
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord }>(`${this.base}/resources/import/zip`, fd)
+    );
+  }
+
+  importDirectory(body: {
+    organizationId: string;
+    directoryPath: string;
+    displayName?: string;
+    syncPolicy?: SyncPolicy;
+  }): Promise<{ resource: ResourceRecord }> {
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord }>(`${this.base}/resources/import/directory`, body)
+    );
+  }
+
+  createResource(body: {
+    organizationId: string;
+    type: ResourceType;
+    displayName: string;
+    slug?: string;
+    version?: string;
+    contentMarkdown: string;
+    syncPolicy?: SyncPolicy;
+  }): Promise<{ resource: ResourceRecord }> {
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord }>(`${this.base}/resources/create`, body)
+    );
+  }
+
+  loadSyntheticExamples(
+    organizationId: string
+  ): Promise<{ imported: ResourceRecord[]; skipped: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ imported: ResourceRecord[]; skipped: string[] }>(
+        `${this.base}/resources/load-examples`,
+        { organizationId }
+      )
+    );
+  }
+
+  deleteResource(id: string): Promise<void> {
+    return firstValueFrom(this.http.delete<void>(`${this.base}/resources/${id}`));
+  }
+
+  extractEmbeddedResource(
+    sourceResourceId: string,
+    body: {
+      sourceVersion?: string;
+      relativePath: string;
+      organizationId?: string;
+      namespace?: string;
+      displayName?: string;
+      slug?: string;
+      version?: string;
+    }
+  ): Promise<{ resource: ResourceRecord; version: ResourceVersion }> {
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord; version: ResourceVersion }>(
+        `${this.base}/resources/${sourceResourceId}/extract-embedded`,
+        body
+      )
+    );
+  }
+
+  getResourceImpact(id: string): Promise<Record<string, unknown>> {
+    return firstValueFrom(this.http.get<Record<string, unknown>>(`${this.base}/resources/${id}/impact`));
+  }
+
+  exportResourceUrl(id: string, version?: string): string {
+    return `${this.base}/resources/${id}/export${version ? '?version=' + encodeURIComponent(version) : ''}`;
+  }
+
+  exportCdkUrl(): string {
+    return `${this.base}/cdk/export`;
+  }
+
+  // Projects
+  listProjects(organizationId?: string): Promise<LocalProject[]> {
+    const qs = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+    return firstValueFrom(this.http.get<LocalProject[]>(`${this.base}/projects${qs}`));
+  }
+
+  registerProject(body: {
+    name?: string;
+    rootPath: string;
+    organizationId: string;
+  }): Promise<LocalProject> {
+    return firstValueFrom(this.http.post<LocalProject>(`${this.base}/projects`, body));
+  }
+
+  discoverProjects(
+    parentDir: string
+  ): Promise<{ name: string; rootPath: string; technologies: string[] }[]> {
+    return firstValueFrom(
+      this.http.post<{ name: string; rootPath: string; technologies: string[] }[]>(
+        `${this.base}/projects/discover`,
+        { parentDir }
+      )
+    );
+  }
+
+  updateProject(
+    id: string,
+    body: { name?: string; rootPath?: string; organizationId?: string }
+  ): Promise<LocalProject> {
+    return firstValueFrom(this.http.patch<LocalProject>(`${this.base}/projects/${id}`, body));
+  }
+
+  unlinkProject(id: string): Promise<void> {
+    return firstValueFrom(this.http.delete<void>(`${this.base}/projects/${id}`));
+  }
+
+  // Agents & Installations
+  listAgents(): Promise<AgentClientInfo[]> {
+    return firstValueFrom(this.http.get<AgentClientInfo[]>(`${this.base}/agents`));
+  }
+
+  listInstallations(filters?: {
+    resourceId?: string;
+    projectId?: string;
+    agentId?: string;
+    organizationId?: string;
+  }): Promise<InstallationRecord[]> {
+    const q = new URLSearchParams();
+    if (filters?.resourceId) q.set('resourceId', filters.resourceId);
+    if (filters?.projectId) q.set('projectId', filters.projectId);
+    if (filters?.agentId) q.set('agentId', filters.agentId);
+    if (filters?.organizationId) q.set('organizationId', filters.organizationId);
+    const qs = q.toString();
+    return firstValueFrom(
+      this.http.get<InstallationRecord[]>(`${this.base}/installations${qs ? '?' + qs : ''}`)
+    );
+  }
+
+  planInstallation(body: {
+    resourceId: string;
+    version?: string;
+    scope: 'project' | 'global';
+    projectId?: string | null;
+    agentId: string;
+  }): Promise<InstallationPlan> {
+    return firstValueFrom(this.http.post<InstallationPlan>(`${this.base}/installations/plan`, body));
+  }
+
+  planBatchInstallation(body: {
+    resourceId: string;
+    version?: string;
+    scope: 'project' | 'global';
+    projectIds?: string[];
+    agentIds: string[];
+  }): Promise<BatchInstallationPlan> {
+    return firstValueFrom(
+      this.http.post<BatchInstallationPlan>(`${this.base}/installations/plan-batch`, body)
+    );
+  }
+
+  installBatch(body: {
+    resourceId: string;
+    version?: string;
+    scope: 'project' | 'global';
+    projectIds?: string[];
+    agentIds: string[];
+    overwriteUnmanaged?: boolean;
+    addToGitExclude?: boolean;
+  }): Promise<BatchInstallationResult> {
+    return firstValueFrom(
+      this.http.post<BatchInstallationResult>(`${this.base}/installations/batch`, body)
+    );
+  }
+
+  installResource(body: {
+    resourceId: string;
+    version?: string;
+    scope: 'project' | 'global';
+    projectId?: string | null;
+    agentId: string;
+    overwriteUnmanaged?: boolean;
+    addToGitExclude?: boolean;
+  }): Promise<InstallationRecord> {
+    return firstValueFrom(this.http.post<InstallationRecord>(`${this.base}/installations`, body));
+  }
+
+  verifyInstallation(id: string): Promise<{
+    installation: InstallationRecord;
+    missingFiles: string[];
+    modifiedFiles: string[];
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        installation: InstallationRecord;
+        missingFiles: string[];
+        modifiedFiles: string[];
+      }>(`${this.base}/installations/${id}/verify`, {})
+    );
+  }
+
+  repairInstallation(id: string): Promise<InstallationRecord> {
+    return firstValueFrom(
+      this.http.post<InstallationRecord>(`${this.base}/installations/${id}/repair`, {})
+    );
+  }
+
+  uninstallInstallation(id: string): Promise<{ removedFiles: number; preservedModifiedFiles: string[] }> {
+    return firstValueFrom(
+      this.http.delete<{ removedFiles: number; preservedModifiedFiles: string[] }>(
+        `${this.base}/installations/${id}`
+      )
+    );
+  }
+
+  // Working Copies
+  listWorkingCopies(): Promise<WorkingCopyRecord[]> {
+    return firstValueFrom(this.http.get<WorkingCopyRecord[]>(`${this.base}/working-copies`));
+  }
+
+  openWorkingCopy(resourceId: string, baseVersion?: string): Promise<WorkingCopyRecord> {
+    return firstValueFrom(
+      this.http.post<WorkingCopyRecord>(`${this.base}/working-copies`, { resourceId, baseVersion })
+    );
+  }
+
+  scanWorkingCopy(id: string): Promise<{ workingCopy: WorkingCopyRecord; diff: DiffReport }> {
+    return firstValueFrom(
+      this.http.get<{ workingCopy: WorkingCopyRecord; diff: DiffReport }>(
+        `${this.base}/working-copies/${id}/diff`
+      )
+    );
+  }
+
+  publishWorkingCopy(
+    id: string,
+    body: { newVersion?: string; changelog: string }
+  ): Promise<{ resource: ResourceRecord }> {
+    return firstValueFrom(
+      this.http.post<{ resource: ResourceRecord }>(`${this.base}/working-copies/${id}/publish`, body)
+    );
+  }
+
+  closeWorkingCopy(id: string, deleteFolder = false): Promise<void> {
+    return firstValueFrom(
+      this.http.delete<void>(`${this.base}/working-copies/${id}?deleteFolder=${deleteFolder}`)
+    );
+  }
+
+  // MCP
+  listMcpServers(organizationId?: string): Promise<McpServerConfig[]> {
+    const qs = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+    return firstValueFrom(this.http.get<McpServerConfig[]>(`${this.base}/mcp${qs}`));
+  }
+
+  registerMcpServer(body: Record<string, unknown>): Promise<McpServerConfig> {
+    return firstValueFrom(this.http.post<McpServerConfig>(`${this.base}/mcp`, body));
+  }
+
+  authorizeMcpServer(id: string, authorized: boolean): Promise<McpServerConfig> {
+    return firstValueFrom(
+      this.http.post<McpServerConfig>(`${this.base}/mcp/${id}/authorize`, { authorized })
+    );
+  }
+
+  deleteMcpServer(id: string): Promise<void> {
+    return firstValueFrom(this.http.delete<void>(`${this.base}/mcp/${id}`));
+  }
+
+  // Composer
+  compileComposition(
+    spec: TaskSpecification
+  ): Promise<CompiledPromptResult & { historyId: string }> {
+    return firstValueFrom(
+      this.http.post<CompiledPromptResult & { historyId: string }>(
+        `${this.base}/compositions/compile`,
+        spec
+      )
+    );
+  }
+
+  listTemplates(organizationId?: string): Promise<CompositionTemplate[]> {
+    const qs = organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : '';
+    return firstValueFrom(
+      this.http.get<CompositionTemplate[]>(`${this.base}/compositions/templates${qs}`)
+    );
+  }
+
+  saveTemplate(body: Record<string, unknown>): Promise<CompositionTemplate> {
+    return firstValueFrom(
+      this.http.post<CompositionTemplate>(`${this.base}/compositions/templates`, body)
+    );
+  }
+
+  listCompositionHistory(): Promise<CompositionHistoryEntry[]> {
+    return firstValueFrom(
+      this.http.get<CompositionHistoryEntry[]>(`${this.base}/compositions/history`)
+    );
+  }
+
+  // Sync & Auth
+  async getSyncStatus(): Promise<SyncStatusWithDevice> {
+    const st = await firstValueFrom(this.http.get<SyncStatusWithDevice>(`${this.base}/sync/status`));
+    this.syncStatus.set(st);
+    if (st.session) this.authSession.set(st.session);
+    return st;
+  }
+
+  listSyncSessions(): Promise<SyncSessionRecord[]> {
+    return firstValueFrom(this.http.get<SyncSessionRecord[]>(`${this.base}/sync/sessions`));
+  }
+
+  async setCloudUrl(cloudApiUrl: string | null): Promise<SyncStatusWithDevice> {
+    const st = await firstValueFrom(
+      this.http.post<SyncStatusWithDevice>(`${this.base}/sync/config`, { cloudApiUrl })
+    );
+    this.syncStatus.set(st);
+    return st;
+  }
+
+  async setDeviceName(deviceName: string): Promise<SyncStatusWithDevice> {
+    const st = await firstValueFrom(
+      this.http.post<SyncStatusWithDevice>(`${this.base}/sync/device`, { deviceName })
+    );
+    this.syncStatus.set(st);
+    return st;
+  }
+
+  async loginCloud(body: {
+    email: string;
+    password: string;
+    cloudApiUrl?: string;
+  }): Promise<AuthSession> {
+    const session = await firstValueFrom(this.http.post<AuthSession>(`${this.base}/auth/login`, body));
+    this.authSession.set(session);
+    await this.getSyncStatus();
+    return session;
+  }
+
+  async logoutCloud(): Promise<void> {
+    await firstValueFrom(this.http.post<void>(`${this.base}/auth/logout`, {}));
+    this.authSession.set({ mode: 'local', token: null, expiresAt: null, user: null });
+    await this.getSyncStatus();
+  }
+
+  async runSync(direction: 'push' | 'pull' | 'both' = 'both'): Promise<{
+    pushed: number;
+    pulledResources: number;
+    conflicts: number;
+    latestSequence: number;
+    session: SyncSessionRecord;
+  }> {
+    this.syncRunning.set(true);
+    this.syncPhase.set(
+      direction === 'push'
+        ? 'Subiendo cambios locales a Cloudflare...'
+        : direction === 'pull'
+          ? 'Bajando catálogo remoto desde Cloudflare...'
+          : 'Sincronizando cambios (subir y bajar)...'
+    );
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          pushed: number;
+          pulledResources: number;
+          conflicts: number;
+          latestSequence: number;
+          session: SyncSessionRecord;
+        }>(`${this.base}/sync/run`, { direction })
+      );
+      await this.getSyncStatus();
+      return res;
+    } finally {
+      this.syncRunning.set(false);
+      this.syncPhase.set(null);
+    }
+  }
+}

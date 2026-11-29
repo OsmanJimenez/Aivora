@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "starter-code-auditor",
+  "displayName": "Starter Code Auditor",
+  "version": "1.0.0",
+  "category": "quality",
+  "tags": ["audit", "code-review", "starter"],
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read"]
+  },
+  "permissions": ["workspace:read"],
+  "distribution": {
+    "classification": "public",
+    "syncPolicy": "remote-authorized"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "aivora-skill-builder",
+  "displayName": "Aivora Skill Builder",
+  "version": "1.0.0",
+  "category": "ai-engineering",
+  "tags": [
+    "agent-skills",
+    "skill-authoring",
+    "aivora",
+    "versioning",
+    "prompt-engineering",
+    "portability"
+  ],
+  "embedded": {
+    "archetypes": "references/archetypes/",
+    "rules": "references/rules/",
+    "knowledge": "references/knowledge/",
+    "workflows": "references/workflows/"
+  },
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read", "filesystem-write"]
+  },
+  "permissions": ["workspace:read", "workspace:write"],
+  "distribution": {
+    "classification": "public",
+    "syncPolicy": "remote-authorized"
+  }
+}

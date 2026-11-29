@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "aivora-local": {
+      "transport": "stdio",
+      "command": "node",
+      "args": ["mcp-server.js"],
+      "description": "Servidor MCP de solo lectura para consultar recursos autorizados de Aivora"
+    }
+  }
+}

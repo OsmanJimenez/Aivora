@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "code-review",
+  "displayName": "Code Review",
+  "version": "1.0.0",
+  "category": "quality",
+  "tags": ["review", "security", "quality"],
+  "dependencies": [
+    {
+      "type": "archetype",
+      "id": "qa-engineer",
+      "version": "^1.0.0",
+      "relationship": "required"
+    },
+    {
+      "type": "rule",
+      "id": "reuse-first",
+      "version": "^1.0.0",
+      "relationship": "recommended"
+    }
+  ],
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read"]
+  },
+  "permissions": ["workspace:read"],
+  "distribution": {
+    "classification": "private",
+    "syncPolicy": "remote-authorized"
+  }
+}

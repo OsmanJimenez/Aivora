@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es" data-atr-theme="system" data-atr-shape="rounded" data-atr-brand="indigo" class="atr-scope">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aivora — Plataforma de Recursos de IA</title>
+    <base href="/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1e293b" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <script>
+      (function () {
+        var redirect = sessionStorage.getItem('aivora_redirect');
+        if (redirect) {
+          sessionStorage.removeItem('aivora_redirect');
+          history.replaceState(null, '', redirect);
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <aivora-root></aivora-root>
+  </body>
+</html>

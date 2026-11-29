@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "example-skill",
+  "displayName": "Example Skill",
+  "version": "1.0.0",
+  "category": "software-engineering",
+  "tags": ["example"],
+  "dependencies": [],
+  "embedded": {
+    "archetypes": "references/archetypes/",
+    "rules": "references/rules/",
+    "knowledge": "references/knowledge/",
+    "workflows": "references/workflows/"
+  },
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read"]
+  },
+  "permissions": ["workspace:read"],
+  "distribution": {
+    "classification": "private",
+    "syncPolicy": "local-only"
+  }
+}

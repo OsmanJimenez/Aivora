@@ -1,0 +1,28 @@
+{
+  "name": "aivora-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aivora — Local-first, provider-agnostic AI Resource Management & Intelligence Platform",
+  "engines": {
+    "node": ">=24.0.0",
+    "npm": ">=11.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "node scripts/start-local.mjs",
+    "dev": "node scripts/dev-local.mjs",
+    "build": "npm run build:contracts && npm run build:local-api && npm run build:web && npm run build:cloud-api",
+    "build:contracts": "npm --workspace=@aivora/contracts run build",
+    "build:local-api": "npm --workspace=@aivora/local-api run build",
+    "build:web": "npm --workspace=@aivora/web run build",
+    "build:web:pages": "npm --workspace=@aivora/web run build:pages",
+    "build:cloud-api": "npm --workspace=@aivora/cloud-api run typecheck",
+    "typecheck": "npm run build:contracts && npm --workspace=@aivora/local-api run typecheck && npm --workspace=@aivora/cloud-api run typecheck && npm --workspace=@aivora/web run typecheck",
+    "audit:ui": "node scripts/audit-ui.mjs",
+    "db:migrate:local": "npm --workspace=@aivora/cloud-api run db:migrate:local",
+    "db:migrate:remote": "npm --workspace=@aivora/cloud-api run db:migrate:remote"
+  }
+}

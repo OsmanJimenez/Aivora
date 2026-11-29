@@ -145,17 +145,35 @@ export class AivoraApiService {
   private readonly identraUrl = 'https://identra-api.osmanjimenez.dev';
   private readonly identraClientId = 'aivora-web';
 
+  private readTabAccessSession(): AuthSession | null {
+    try {
+      const raw = sessionStorage.getItem('aivora_web_access');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as AuthSession;
+      const exp = parsed.expiresAt ? Date.parse(parsed.expiresAt) : null;
+      if (parsed.mode === 'remote' && parsed.token && (!exp || exp > Date.now())) {
+        return parsed;
+      }
+      sessionStorage.removeItem('aivora_web_access');
+      return null;
+    } catch {
+      sessionStorage.removeItem('aivora_web_access');
+      return null;
+    }
+  }
+
   private async restoreWebSession(): Promise<void> {
+    const tabSession = this.readTabAccessSession();
     try {
       const raw = localStorage.getItem('aivora_web_session');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as AuthSession;
+      if (!raw && !tabSession) return;
+      const parsed = raw ? (JSON.parse(raw) as AuthSession) : tabSession!;
       if (parsed.mode !== 'remote') {
         localStorage.removeItem('aivora_web_session');
         return;
       }
 
-      // Renovar silenciosamente vía cookie HttpOnly de Identra (sin guardar tokens en localStorage)
+      // 1. Intentar renovación silenciosa vía cookie HttpOnly de Identra (funciona same-site en aivora.osmanjimenez.dev)
       const res = await fetch(`${this.identraUrl}/api/v1/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
@@ -166,28 +184,39 @@ export class AivoraApiService {
         body: JSON.stringify({ clientId: this.identraClientId }),
       });
 
-      if (!res.ok) {
-        localStorage.removeItem('aivora_web_session');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          accessToken: string;
+          expiresAt: string;
+          identity: { id: string; username: string; displayName: string; email: string | null };
+        };
+        const refreshed: AuthSession = {
+          mode: 'remote',
+          token: data.accessToken,
+          expiresAt: data.expiresAt,
+          user: {
+            id: data.identity.id,
+            email: data.identity.email ?? parsed.user?.email ?? '',
+            name: data.identity.displayName || data.identity.username,
+          },
+        };
+        this.authSession.set(refreshed);
+        sessionStorage.setItem('aivora_web_access', JSON.stringify(refreshed));
         return;
       }
 
-      const data = (await res.json()) as {
-        accessToken: string;
-        expiresAt: string;
-        identity: { id: string; username: string; displayName: string; email: string | null };
-      };
-      this.authSession.set({
-        mode: 'remote',
-        token: data.accessToken,
-        expiresAt: data.expiresAt,
-        user: {
-          id: data.identity.id,
-          email: data.identity.email ?? parsed.user?.email ?? '',
-          name: data.identity.displayName || data.identity.username,
-        },
-      });
+      // 2. Fallback para orígenes cross-site (ej. osmanjimenez.github.io) donde el navegador bloquea cookies third-party:
+      // conservar el accessToken vigente de la pestaña sin expulsar al usuario al recargar.
+      if (tabSession) {
+        this.authSession.set(tabSession);
+        return;
+      }
+
+      localStorage.removeItem('aivora_web_session');
     } catch {
-      // Sin red: no destruir estado local
+      if (tabSession) {
+        this.authSession.set(tabSession);
+      }
     }
   }
 
@@ -878,16 +907,19 @@ export class AivoraApiService {
       },
     };
     this.authSession.set(session);
-    // Persistir únicamente el perfil no sensible (el refresh token vive en cookie HttpOnly de Identra)
+    // Perfil en localStorage (para refresh por cookie HttpOnly en aivora.osmanjimenez.dev)
+    // y accessToken efímero en sessionStorage (sobrevive F5 en la pestaña incluso en github.io cross-site)
     localStorage.setItem(
       'aivora_web_session',
       JSON.stringify({ mode: 'remote', token: null, expiresAt: null, user: session.user }),
     );
+    sessionStorage.setItem('aivora_web_access', JSON.stringify(session));
     return session;
   }
 
   async logoutCloud(): Promise<void> {
     localStorage.removeItem('aivora_web_session');
+    sessionStorage.removeItem('aivora_web_access');
     if (this.localRuntimeOnline()) {
       await firstValueFrom(this.http.post<void>(`${this.base}/auth/logout`, {}));
       this.authSession.set({ mode: 'local', token: null, expiresAt: null, user: null });

@@ -5,14 +5,15 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const isWin = process.platform === 'win32';
+const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
 function runSync(args, label) {
   console.log(`[aivora] ${label}...`);
   const res = spawnSync(npmCmd, args, {
     cwd: rootDir,
     stdio: 'inherit',
-    shell: false,
+    shell: isWin,
   });
   if (res.status !== 0) {
     process.exit(res.status ?? 1);

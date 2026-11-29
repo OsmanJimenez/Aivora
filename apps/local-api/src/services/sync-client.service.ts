@@ -28,7 +28,7 @@ export interface SyncSessionRecord {
 }
 
 export class SyncClientService {
-  constructor(private readonly db: LocalDatabase) {}
+  constructor(private readonly db: LocalDatabase) { }
 
   getCloudUrl(): string | null {
     const saved = this.db.getSetting<string>('cloudApiUrl');
@@ -368,12 +368,12 @@ export class SyncClientService {
                 organizationId: String(resRow.organization_id),
                 organization: orgRow
                   ? {
-                      id: String(orgRow.id),
-                      slug: String(orgRow.slug),
-                      name: String(orgRow.name),
-                      description: String(orgRow.description ?? ''),
-                      kind: String(orgRow.kind ?? 'personal'),
-                    }
+                    id: String(orgRow.id),
+                    slug: String(orgRow.slug),
+                    name: String(orgRow.name),
+                    description: String(orgRow.description ?? ''),
+                    kind: String(orgRow.kind ?? 'personal'),
+                  }
                   : undefined,
                 type: String(resRow.type),
                 slug: String(resRow.slug),

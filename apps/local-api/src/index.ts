@@ -117,9 +117,9 @@ app.post('/local-api/organizations', async (c) => {
     return c.json({ error: { code: 'VALIDATION', message: 'El nombre es obligatorio.' } }, 400);
   }
   const kind = body.kind ?? 'personal';
-  // Enterprise organizations are strictly local-only by default
+  // Enterprise organizations are strictly local-only by default; personal/team sync by default unless user opts out
   const syncPolicy: SyncPolicy =
-    kind === 'enterprise' ? 'local-only' : body.syncPolicy ?? 'local-only';
+    kind === 'enterprise' ? 'local-only' : body.syncPolicy ?? 'remote-authorized';
   const id = randomUUID();
   const slug = slugify(body.name);
   const now = new Date().toISOString();
@@ -888,6 +888,15 @@ app.post('/local-api/sync/device', async (c) => {
   const body = (await c.req.json()) as { deviceName: string };
   syncClient.setDeviceName(body.deviceName);
   return c.json(syncClient.getStatus());
+});
+
+app.patch('/local-api/resources/:id/sync-policy', async (c) => {
+  const body = (await c.req.json()) as { syncPolicy?: SyncPolicy };
+  if (body.syncPolicy !== 'local-only' && body.syncPolicy !== 'remote-authorized') {
+    return c.json({ error: { code: 'VALIDATION', message: 'Política de sincronización inválida.' } }, 400);
+  }
+  const updated = resourceEngine.updateResourceSyncPolicy(c.req.param('id'), body.syncPolicy);
+  return c.json(updated);
 });
 
 app.get('/local-api/auth/session', (c) => c.json(syncClient.getAuthSession()));

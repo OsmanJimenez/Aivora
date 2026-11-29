@@ -334,7 +334,7 @@ export class HealthCenterComponent implements OnInit {
         name: this.quickOrgName.trim(),
         description: 'Biblioteca personal local-first',
         kind: 'personal',
-        syncPolicy: 'local-only',
+        syncPolicy: 'remote-authorized',
       });
       await this.refresh();
     } catch (err) {

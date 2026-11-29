@@ -303,7 +303,7 @@ export class OrganizationsComponent implements OnInit {
   formName = '';
   formDescription = '';
   formKind: Organization['kind'] = 'personal';
-  formSyncPolicy: SyncPolicy = 'local-only';
+  formSyncPolicy: SyncPolicy = 'remote-authorized';
 
   ngOnInit(): void {
     void this.api.listOrganizations();
@@ -314,7 +314,7 @@ export class OrganizationsComponent implements OnInit {
     this.formName = '';
     this.formDescription = '';
     this.formKind = 'personal';
-    this.formSyncPolicy = 'local-only';
+    this.formSyncPolicy = 'remote-authorized';
     this.modalOpen.set(true);
   }
 

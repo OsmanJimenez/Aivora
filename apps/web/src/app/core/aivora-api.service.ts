@@ -269,6 +269,12 @@ export class AivoraApiService {
     else localStorage.removeItem('aivora_active_org');
   }
 
+  updateResourceSyncPolicy(id: string, syncPolicy: SyncPolicy): Promise<ResourceRecord> {
+    return firstValueFrom(
+      this.http.patch<ResourceRecord>(`${this.base}/resources/${id}/sync-policy`, { syncPolicy })
+    );
+  }
+
   // Health & Logs
   getHealth(): Promise<HealthOverview> {
     return firstValueFrom(this.http.get<HealthOverview>(`${this.base}/health`));

@@ -151,6 +151,16 @@ function buildFileTree(files: ResourceFileEntry[]): FileTreeNode[] {
             </button>
             <button
               type="button"
+              atrButton
+              appearance="outlined"
+              size="small"
+              (click)="toggleSyncPolicy()"
+            >
+              <atr-icon name="refresh" size="small" />
+              <span>{{ d.resource.syncPolicy === 'local-only' ? 'Autorizar sincronización' : 'Cambiar a solo local' }}</span>
+            </button>
+            <button
+              type="button"
               atrIconButton
               appearance="outlined"
               size="small"
@@ -1316,6 +1326,26 @@ export class ResourceDetailComponent implements OnInit {
 
   syncMeta(policy: string) {
     return getSyncPolicyPresentation(policy);
+  }
+
+  async toggleSyncPolicy(): Promise<void> {
+    const res = this.detail()?.resource;
+    if (!res) return;
+    this.errorMsg.set('');
+    this.message.set('');
+    const next = res.syncPolicy === 'local-only' ? 'remote-authorized' : 'local-only';
+    try {
+      await this.api.updateResourceSyncPolicy(res.id, next);
+      await this.load(res.id);
+      await this.api.getSyncStatus().catch(() => undefined);
+      this.message.set(
+        next === 'remote-authorized'
+          ? 'Sincronización remota autorizada y encolada en el outbox.'
+          : 'Recurso configurado como solo local.'
+      );
+    } catch (err) {
+      this.errorMsg.set(err instanceof Error ? err.message : 'No se pudo cambiar la política de sincronización.');
+    }
   }
 
   instStatusMeta(status: string) {

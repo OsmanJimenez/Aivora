@@ -497,7 +497,7 @@ export class ImportResourceComponent implements OnInit {
 
   organizationId = '';
   displayName = '';
-  syncPolicy: SyncPolicy = 'local-only';
+  syncPolicy: SyncPolicy = 'remote-authorized';
   directoryPath = '';
 
   authorType: ResourceType = 'skill';

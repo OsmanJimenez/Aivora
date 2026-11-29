@@ -368,11 +368,11 @@ export class ResourceEngineService {
           : undefined,
     };
 
-    const orgPolicy = overrides?.organizationSyncPolicy ?? 'local-only';
+    const orgPolicy = overrides?.organizationSyncPolicy ?? 'remote-authorized';
     const requestedSyncPolicy: SyncPolicy =
-      manifest?.distribution?.syncPolicy === 'remote-authorized' && orgPolicy === 'remote-authorized'
-        ? 'remote-authorized'
-        : 'local-only';
+      orgPolicy === 'local-only' || manifest?.distribution?.syncPolicy === 'local-only'
+        ? 'local-only'
+        : 'remote-authorized';
 
     const classification: ResourceClassification =
       manifest?.distribution?.classification ?? 'private';
@@ -864,6 +864,54 @@ export class ResourceEngineService {
     const resource = this.getResourceById(resourceId)!;
     const version = this.getVersion(resourceId, preview.version)!;
     return { resource, version, preview };
+  }
+
+  updateResourceSyncPolicy(resourceId: string, syncPolicy: SyncPolicy): ResourceRecord {
+    const resource = this.getResourceById(resourceId);
+    if (!resource) {
+      throw new Error('Recurso no encontrado.');
+    }
+
+    const org = this.db.db
+      .prepare('SELECT id, kind, sync_policy FROM organizations WHERE id = ?')
+      .get(resource.organizationId) as { id: string; kind: string; sync_policy: SyncPolicy } | undefined;
+
+    if (syncPolicy === 'remote-authorized' && (org?.kind === 'enterprise' || org?.sync_policy === 'local-only')) {
+      throw new Error(
+        'La organización actual está configurada como solo local (o empresarial). Cambia primero la política de la organización para autorizar sincronización remota.'
+      );
+    }
+
+    const now = new Date().toISOString();
+    this.db.db
+      .prepare('UPDATE resources SET sync_policy = ?, revision = revision + 1, updated_at = ? WHERE id = ?')
+      .run(syncPolicy, now, resourceId);
+    this.db.db
+      .prepare('UPDATE resource_versions SET sync_policy = ? WHERE resource_id = ?')
+      .run(syncPolicy, resourceId);
+
+    if (syncPolicy === 'remote-authorized') {
+      this.enqueueOutbox('resource', resourceId, 'upsert', {
+        resourceId,
+        version: resource.latestVersion,
+        slug: resource.slug,
+        type: resource.type,
+      });
+    } else {
+      this.db.db
+        .prepare("DELETE FROM sync_outbox WHERE entity_type = 'resource' AND entity_id = ? AND status = 'pending'")
+        .run(resourceId);
+    }
+
+    this.db.logOperation(
+      'resource.sync-policy',
+      'completed',
+      `Política de sincronización de ${resource.displayName} actualizada a ${syncPolicy}`,
+      resourceId,
+      { syncPolicy }
+    );
+
+    return this.getResourceById(resourceId)!;
   }
 
   enqueueOutbox(

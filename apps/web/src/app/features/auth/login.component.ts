@@ -74,7 +74,11 @@ import { AivoraApiService } from '../../core/aivora-api.service';
           </form>
 
           <div class="auth-footer">
-            <a routerLink="/health">Volver a Aivora en modo local sin iniciar sesión</a>
+            @if (api.localRuntimeOnline()) {
+              <a routerLink="/health">Volver a Aivora en modo local sin iniciar sesión</a>
+            } @else {
+              <span class="auth-hint">Modo web activo · Para trabajar 100 % offline inicia Aivora en <code>localhost:4316</code></span>
+            }
             <span class="auth-hint">Acceso privado del propietario · Sin registro público</span>
           </div>
         </div>
@@ -199,7 +203,7 @@ import { AivoraApiService } from '../../core/aivora-api.service';
   ],
 })
 export class LoginComponent {
-  private readonly api = inject(AivoraApiService);
+  readonly api = inject(AivoraApiService);
   private readonly router = inject(Router);
 
   email = '';

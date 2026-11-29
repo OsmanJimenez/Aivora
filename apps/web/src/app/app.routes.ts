@@ -1,5 +1,17 @@
-import { Routes } from '@angular/router';
+import { inject } from '@angular/core';
+import { CanActivateFn, Router, Routes } from '@angular/router';
+import { AivoraApiService } from './core/aivora-api.service';
 import { AppShellComponent } from './layout/app-shell.component';
+
+const sessionGuard: CanActivateFn = async () => {
+  const api = inject(AivoraApiService);
+  const router = inject(Router);
+  await api.bootstrap();
+  if (api.hasActiveSession()) {
+    return true;
+  }
+  return router.createUrlTree(['/login']);
+};
 
 export const routes: Routes = [
   {
@@ -9,6 +21,7 @@ export const routes: Routes = [
   },
   {
     path: '',
+    canActivate: [sessionGuard],
     component: AppShellComponent,
     children: [
       { path: '', redirectTo: 'health', pathMatch: 'full' },

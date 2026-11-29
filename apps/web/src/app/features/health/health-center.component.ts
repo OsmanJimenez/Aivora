@@ -310,6 +310,12 @@ export class HealthCenterComponent implements OnInit {
 
   async refresh(): Promise<void> {
     this.errorMsg.set('');
+    if (!this.api.localRuntimeOnline()) {
+      this.errorMsg.set(
+        'Modo web activo: el panel de salud local requiere ejecutar el runtime en http://localhost:4316.'
+      );
+      return;
+    }
     try {
       const data = await this.api.getHealth();
       this.overview.set(data);

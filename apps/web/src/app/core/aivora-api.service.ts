@@ -62,8 +62,17 @@ export type SyncStatusWithDevice = SyncStatusOverview & {
 export class AivoraApiService {
   private readonly http = inject(HttpClient);
   private readonly base = '/local-api';
+  private readonly isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  private bootstrapPromise: Promise<void> | null = null;
 
-  readonly localRuntimeOnline = signal<boolean>(true);
+  readonly localRuntimeOnline = signal<boolean>(false);
+  readonly bootstrapped = signal<boolean>(false);
+  readonly cloudApiUrl = signal<string>(
+    (typeof localStorage !== 'undefined' && localStorage.getItem('aivora_cloud_api_url')) ||
+      'https://aivora-api.osmanjimenez.dev'
+  );
   readonly organizations = signal<Organization[]>([]);
   readonly activeOrgId = signal<string | null>(null);
   readonly health = signal<HealthOverview | null>(null);
@@ -78,6 +87,12 @@ export class AivoraApiService {
   readonly syncStatus = signal<SyncStatusWithDevice | null>(null);
   readonly syncRunning = signal<boolean>(false);
   readonly syncPhase = signal<string | null>(null);
+
+  readonly hasActiveSession = computed(
+    () =>
+      this.localRuntimeOnline() ||
+      (this.authSession().mode === 'remote' && Boolean(this.authSession().token))
+  );
 
   readonly activeOrganization = computed(() => {
     const id = this.activeOrgId();
@@ -127,30 +142,63 @@ export class AivoraApiService {
     });
   }
 
-  async bootstrap(): Promise<void> {
+  private restoreWebSession(): void {
     try {
-      const [health, orgs, syncStatus] = await Promise.all([
-        this.getHealth(),
-        this.listOrganizations(),
-        this.getSyncStatus(),
-      ]);
-      this.health.set(health);
-      this.organizations.set(orgs);
-      this.syncStatus.set(syncStatus);
-      if (syncStatus.session) {
-        this.authSession.set(syncStatus.session);
-      }
-      this.localRuntimeOnline.set(true);
-
-      const savedOrg = localStorage.getItem('aivora_active_org');
-      if (savedOrg && orgs.some((o) => o.id === savedOrg)) {
-        this.activeOrgId.set(savedOrg);
-      } else if (orgs.length > 0) {
-        this.selectOrganization(orgs[0].id);
+      const raw = localStorage.getItem('aivora_web_session');
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as AuthSession;
+      const exp = parsed.expiresAt ? Date.parse(parsed.expiresAt) : null;
+      if (parsed.mode === 'remote' && parsed.token && (!exp || exp > Date.now())) {
+        this.authSession.set(parsed);
+      } else {
+        localStorage.removeItem('aivora_web_session');
       }
     } catch {
-      this.localRuntimeOnline.set(false);
+      localStorage.removeItem('aivora_web_session');
     }
+  }
+
+  async bootstrap(): Promise<void> {
+    if (this.bootstrapPromise) return this.bootstrapPromise;
+
+    this.bootstrapPromise = (async () => {
+      this.restoreWebSession();
+
+      // Never probe /local-api/* on non-localhost origins (e.g. GitHub Pages) to avoid 404 noise.
+      if (!this.isLocalHost) {
+        this.localRuntimeOnline.set(false);
+        this.bootstrapped.set(true);
+        return;
+      }
+
+      try {
+        const [health, orgs, syncStatus] = await Promise.all([
+          this.getHealth(),
+          this.listOrganizations(),
+          this.getSyncStatus(),
+        ]);
+        this.health.set(health);
+        this.organizations.set(orgs);
+        this.syncStatus.set(syncStatus);
+        if (syncStatus.session) {
+          this.authSession.set(syncStatus.session);
+        }
+        this.localRuntimeOnline.set(true);
+
+        const savedOrg = localStorage.getItem('aivora_active_org');
+        if (savedOrg && orgs.some((o) => o.id === savedOrg)) {
+          this.activeOrgId.set(savedOrg);
+        } else if (orgs.length > 0) {
+          this.selectOrganization(orgs[0].id);
+        }
+      } catch {
+        this.localRuntimeOnline.set(false);
+      } finally {
+        this.bootstrapped.set(true);
+      }
+    })();
+
+    return this.bootstrapPromise;
   }
 
   selectOrganization(id: string | null): void {
@@ -749,16 +797,55 @@ export class AivoraApiService {
     password: string;
     cloudApiUrl?: string;
   }): Promise<AuthSession> {
-    const session = await firstValueFrom(this.http.post<AuthSession>(`${this.base}/auth/login`, body));
+    if (this.localRuntimeOnline()) {
+      const session = await firstValueFrom(this.http.post<AuthSession>(`${this.base}/auth/login`, body));
+      this.authSession.set(session);
+      await this.getSyncStatus();
+      return session;
+    }
+
+    const baseUrl = (body.cloudApiUrl || this.cloudApiUrl()).trim().replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: body.email.trim().toLowerCase(), password: body.password }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      mode?: 'remote' | 'local_only';
+      token?: string;
+      expiresAt?: string;
+      user?: { id: string; email: string; name?: string; displayName?: string };
+      error?: { message?: string };
+    };
+
+    if (!res.ok || data.mode !== 'remote' || !data.token || !data.user) {
+      throw new Error(data.error?.message || 'Credenciales inválidas o cuenta sin acceso remoto.');
+    }
+
+    const session: AuthSession = {
+      mode: 'remote',
+      token: data.token,
+      expiresAt: data.expiresAt ?? null,
+      user: {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.name || data.user.displayName || data.user.email.split('@')[0],
+      },
+    };
     this.authSession.set(session);
-    await this.getSyncStatus();
+    localStorage.setItem('aivora_web_session', JSON.stringify(session));
     return session;
   }
 
   async logoutCloud(): Promise<void> {
-    await firstValueFrom(this.http.post<void>(`${this.base}/auth/logout`, {}));
+    localStorage.removeItem('aivora_web_session');
+    if (this.localRuntimeOnline()) {
+      await firstValueFrom(this.http.post<void>(`${this.base}/auth/logout`, {}));
+      this.authSession.set({ mode: 'local', token: null, expiresAt: null, user: null });
+      await this.getSyncStatus();
+      return;
+    }
     this.authSession.set({ mode: 'local', token: null, expiresAt: null, user: null });
-    await this.getSyncStatus();
   }
 
   async runSync(direction: 'push' | 'pull' | 'both' = 'both'): Promise<{

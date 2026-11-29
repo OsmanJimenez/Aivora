@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import dns from 'node:dns';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+
+dns.setDefaultResultOrder('ipv4first');
 import { extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -131,6 +134,17 @@ app.post('/local-api/organizations', async (c) => {
     )
     .run(id, slug, body.name.trim(), body.description?.trim() ?? '', kind, syncPolicy, now, now);
 
+  if (syncPolicy === 'remote-authorized') {
+    resourceEngine.enqueueOutbox('organization', id, 'upsert', {
+      id,
+      slug,
+      name: body.name.trim(),
+      description: body.description?.trim() ?? '',
+      kind,
+      syncPolicy,
+    });
+  }
+
   database.logOperation('organization.create', 'completed', `Organización "${body.name}" creada`);
 
   return c.json(
@@ -177,6 +191,27 @@ app.patch('/local-api/organizations/:id', async (c) => {
     )
     .run(nextName, nextDesc, nextKind, nextSync, now, id);
 
+  if (nextSync === 'remote-authorized') {
+    resourceEngine.enqueueOutbox(
+      'organization',
+      id,
+      'upsert',
+      {
+        id,
+        slug: String(existing.slug),
+        name: nextName,
+        description: nextDesc,
+        kind: nextKind,
+        syncPolicy: nextSync,
+      },
+      Number(existing.revision ?? 0)
+    );
+  } else {
+    database.db
+      .prepare("DELETE FROM sync_outbox WHERE entity_type = 'organization' AND entity_id = ? AND status = 'pending'")
+      .run(id);
+  }
+
   database.logOperation('organization.update', 'completed', `Organización "${nextName}" actualizada`);
   return c.json({
     id,
@@ -192,7 +227,13 @@ app.patch('/local-api/organizations/:id', async (c) => {
 
 app.delete('/local-api/organizations/:id', (c) => {
   const id = c.req.param('id');
+  const existing = database.db
+    .prepare('SELECT id, sync_policy, revision FROM organizations WHERE id = ?')
+    .get(id) as { id: string; sync_policy: SyncPolicy; revision?: number } | undefined;
   database.db.prepare('DELETE FROM organizations WHERE id = ?').run(id);
+  if (existing?.sync_policy === 'remote-authorized') {
+    resourceEngine.enqueueOutbox('organization', id, 'delete', { id }, Number(existing.revision ?? 0));
+  }
   return c.json({ deleted: true });
 });
 

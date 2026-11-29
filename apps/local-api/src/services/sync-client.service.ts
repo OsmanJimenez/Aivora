@@ -63,6 +63,27 @@ export class SyncClientService {
     );
   }
 
+  private async fetchWithRetry(url: string, init: RequestInit, attempts = 3): Promise<Response> {
+    let lastError: unknown;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        lastError = err;
+        if (i < attempts - 1) {
+          await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+        }
+      }
+    }
+    const causeMsg =
+      lastError instanceof Error && 'cause' in lastError && lastError.cause instanceof Error
+        ? lastError.cause.message
+        : lastError instanceof Error
+          ? lastError.message
+          : 'error de red';
+    throw new Error(`No se pudo conectar con ${new URL(url).hostname} (${causeMsg}). Reintenta en unos segundos.`);
+  }
+
   private getIdentraUrl(): string {
     return (process.env['IDENTRA_API_URL'] || 'https://identra-api.osmanjimenez.dev')
       .trim()
@@ -113,7 +134,7 @@ export class SyncClientService {
     }
 
     const deviceId = this.db.getSetting<string>('deviceId') ?? 'aivora-local-device';
-    const res = await fetch(`${this.getIdentraUrl()}/api/v1/auth/login`, {
+    const res = await this.fetchWithRetry(`${this.getIdentraUrl()}/api/v1/auth/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -181,7 +202,7 @@ export class SyncClientService {
       throw new Error('Tu sesión de Identra expiró. Inicia sesión nuevamente.');
     }
 
-    const res = await fetch(`${this.getIdentraUrl()}/api/v1/auth/refresh`, {
+    const res = await this.fetchWithRetry(`${this.getIdentraUrl()}/api/v1/auth/refresh`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -379,7 +400,7 @@ export class SyncClientService {
         });
 
         if (operations.length > 0) {
-          const pushRes = await fetch(`${cloudUrl}/api/sync/push`, {
+          const pushRes = await this.fetchWithRetry(`${cloudUrl}/api/sync/push`, {
             method: 'POST',
             headers,
             body: JSON.stringify({

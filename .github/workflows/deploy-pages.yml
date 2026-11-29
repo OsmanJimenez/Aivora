@@ -26,10 +26,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/configure-pages@v5
+        id: pages
       - run: npm ci
       - run: npm run build:contracts
-      - run: npm run build:web:pages
-      - uses: actions/configure-pages@v5
+      - run: npm --workspace=@aivora/web run build:pages -- --base-href="${{ steps.pages.outputs.base_path }}/"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: apps/web/dist/web/browser

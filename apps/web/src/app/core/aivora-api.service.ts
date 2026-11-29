@@ -142,19 +142,52 @@ export class AivoraApiService {
     });
   }
 
-  private restoreWebSession(): void {
+  private readonly identraUrl = 'https://identra-api.osmanjimenez.dev';
+  private readonly identraClientId = 'aivora-web';
+
+  private async restoreWebSession(): Promise<void> {
     try {
       const raw = localStorage.getItem('aivora_web_session');
       if (!raw) return;
       const parsed = JSON.parse(raw) as AuthSession;
-      const exp = parsed.expiresAt ? Date.parse(parsed.expiresAt) : null;
-      if (parsed.mode === 'remote' && parsed.token && (!exp || exp > Date.now())) {
-        this.authSession.set(parsed);
-      } else {
+      if (parsed.mode !== 'remote') {
         localStorage.removeItem('aivora_web_session');
+        return;
       }
+
+      // Renovar silenciosamente vía cookie HttpOnly de Identra (sin guardar tokens en localStorage)
+      const res = await fetch(`${this.identraUrl}/api/v1/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Identra-Client': this.identraClientId,
+        },
+        body: JSON.stringify({ clientId: this.identraClientId }),
+      });
+
+      if (!res.ok) {
+        localStorage.removeItem('aivora_web_session');
+        return;
+      }
+
+      const data = (await res.json()) as {
+        accessToken: string;
+        expiresAt: string;
+        identity: { id: string; username: string; displayName: string; email: string | null };
+      };
+      this.authSession.set({
+        mode: 'remote',
+        token: data.accessToken,
+        expiresAt: data.expiresAt,
+        user: {
+          id: data.identity.id,
+          email: data.identity.email ?? parsed.user?.email ?? '',
+          name: data.identity.displayName || data.identity.username,
+        },
+      });
     } catch {
-      localStorage.removeItem('aivora_web_session');
+      // Sin red: no destruir estado local
     }
   }
 
@@ -162,7 +195,7 @@ export class AivoraApiService {
     if (this.bootstrapPromise) return this.bootstrapPromise;
 
     this.bootstrapPromise = (async () => {
-      this.restoreWebSession();
+      await this.restoreWebSession();
 
       // Never probe /local-api/* on non-localhost origins (e.g. GitHub Pages) to avoid 404 noise.
       if (!this.isLocalHost) {
@@ -804,36 +837,52 @@ export class AivoraApiService {
       return session;
     }
 
-    const baseUrl = (body.cloudApiUrl || this.cloudApiUrl()).trim().replace(/\/+$/, '');
-    const res = await fetch(`${baseUrl}/api/auth/login`, {
+    const identifier = body.email.trim().toLowerCase();
+    const res = await fetch(`${this.identraUrl}/api/v1/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: body.email.trim().toLowerCase(), password: body.password }),
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Identra-Client': this.identraClientId,
+      },
+      body: JSON.stringify({
+        clientId: this.identraClientId,
+        identifier,
+        password: body.password,
+        scope: 'profile aivora:access identra:self',
+        device: { key: 'aivora-web-browser', name: 'Aivora Web', platform: 'web' },
+      }),
     });
     const data = (await res.json().catch(() => ({}))) as {
-      mode?: 'remote' | 'local_only';
-      token?: string;
+      accessToken?: string;
       expiresAt?: string;
-      user?: { id: string; email: string; name?: string; displayName?: string };
-      error?: { message?: string };
+      identity?: { id: string; username: string; displayName: string; email: string | null };
+      detail?: string;
+      title?: string;
     };
 
-    if (!res.ok || data.mode !== 'remote' || !data.token || !data.user) {
-      throw new Error(data.error?.message || 'Credenciales inválidas o cuenta sin acceso remoto.');
+    if (!res.ok || !data.accessToken || !data.identity) {
+      throw new Error(
+        data.detail || data.title || 'Credenciales inválidas o cuenta sin acceso a Aivora.',
+      );
     }
 
     const session: AuthSession = {
       mode: 'remote',
-      token: data.token,
+      token: data.accessToken,
       expiresAt: data.expiresAt ?? null,
       user: {
-        id: data.user.id,
-        email: data.user.email,
-        name: data.user.name || data.user.displayName || data.user.email.split('@')[0],
+        id: data.identity.id,
+        email: data.identity.email ?? identifier,
+        name: data.identity.displayName || data.identity.username,
       },
     };
     this.authSession.set(session);
-    localStorage.setItem('aivora_web_session', JSON.stringify(session));
+    // Persistir únicamente el perfil no sensible (el refresh token vive en cookie HttpOnly de Identra)
+    localStorage.setItem(
+      'aivora_web_session',
+      JSON.stringify({ mode: 'remote', token: null, expiresAt: null, user: session.user }),
+    );
     return session;
   }
 
@@ -845,6 +894,15 @@ export class AivoraApiService {
       await this.getSyncStatus();
       return;
     }
+    await fetch(`${this.identraUrl}/api/v1/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Identra-Client': this.identraClientId,
+      },
+      body: JSON.stringify({ clientId: this.identraClientId }),
+    }).catch(() => undefined);
     this.authSession.set({ mode: 'local', token: null, expiresAt: null, user: null });
   }
 

@@ -219,7 +219,7 @@ export class LoginComponent {
         email: this.email,
         password: this.password,
       });
-      await this.router.navigateByUrl('/health');
+      await this.router.navigateByUrl(this.api.localRuntimeOnline() ? '/health' : '/marketplace');
     } catch (err) {
       this.errorMessage.set(err instanceof Error ? err.message : 'Error al iniciar sesión.');
     } finally {

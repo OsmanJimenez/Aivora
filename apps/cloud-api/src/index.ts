@@ -139,6 +139,79 @@ app.post('/api/sync/push', async (c) => {
     }
 
     const nextRev = op.baseRevision + 1;
+    const p = op.payload ?? {};
+
+    if (op.entityType === 'organization') {
+      await c.env.DB.prepare(
+        `INSERT INTO organizations (id, owner_id, slug, name, description, kind, revision, deleted, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           slug = excluded.slug, name = excluded.name, description = excluded.description,
+           kind = excluded.kind, revision = excluded.revision, deleted = excluded.deleted, updated_at = excluded.updated_at`
+      )
+        .bind(
+          op.entityId,
+          user.id,
+          String(p['slug'] ?? op.entityId),
+          String(p['name'] ?? 'Personal'),
+          String(p['description'] ?? ''),
+          String(p['kind'] ?? 'personal'),
+          nextRev,
+          op.action === 'delete' ? 1 : 0,
+          now
+        )
+        .run();
+    } else if (op.entityType === 'resource') {
+      const orgObj = p['organization'] as Record<string, unknown> | undefined;
+      const orgId = String(p['organizationId'] ?? orgObj?.['id'] ?? 'default-personal');
+      await c.env.DB.prepare(
+        `INSERT INTO organizations (id, owner_id, slug, name, description, kind, revision, deleted, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, updated_at = excluded.updated_at`
+      )
+        .bind(
+          orgId,
+          user.id,
+          String(orgObj?.['slug'] ?? 'personal'),
+          String(orgObj?.['name'] ?? 'Personal'),
+          String(orgObj?.['description'] ?? ''),
+          String(orgObj?.['kind'] ?? 'personal'),
+          now
+        )
+        .run();
+
+      await c.env.DB.prepare(
+        `INSERT INTO resources (
+           id, owner_id, organization_id, type, slug, display_name, description, latest_version,
+           tags_json, license, classification, metadata_json, revision, deleted, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           display_name = excluded.display_name, description = excluded.description,
+           latest_version = excluded.latest_version, tags_json = excluded.tags_json,
+           license = excluded.license, classification = excluded.classification,
+           metadata_json = excluded.metadata_json, revision = excluded.revision,
+           deleted = excluded.deleted, updated_at = excluded.updated_at`
+      )
+        .bind(
+          op.entityId,
+          user.id,
+          orgId,
+          String(p['type'] ?? 'skill'),
+          String(p['slug'] ?? op.entityId),
+          String(p['displayName'] ?? p['slug'] ?? op.entityId),
+          String(p['description'] ?? ''),
+          String(p['latestVersion'] ?? p['version'] ?? '1.0.0'),
+          JSON.stringify(Array.isArray(p['tags']) ? p['tags'] : []),
+          String(p['license'] ?? 'UNSPECIFIED'),
+          String(p['classification'] ?? 'private'),
+          JSON.stringify(p['metadata'] && typeof p['metadata'] === 'object' ? p['metadata'] : {}),
+          nextRev,
+          op.action === 'delete' ? 1 : 0,
+          now
+        )
+        .run();
+    }
+
     await c.env.DB.prepare(
       `INSERT INTO sync_events (owner_id, operation_id, entity_type, entity_id, action, revision, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -179,13 +252,50 @@ app.get('/api/sync/pull', async (c) => {
     .bind(user.id, limit)
     .all();
 
+  const mappedOrgs = (orgs.results ?? []).map((r: Record<string, unknown>) => ({
+    id: String(r['id']),
+    slug: String(r['slug']),
+    name: String(r['name']),
+    description: String(r['description'] ?? ''),
+    kind: String(r['kind'] ?? 'personal'),
+    syncPolicy: 'remote-authorized',
+    createdAt: String(r['updated_at']),
+    updatedAt: String(r['updated_at']),
+  }));
+
+  const mappedResources = (resources.results ?? []).map((r: Record<string, unknown>) => ({
+    id: String(r['id']),
+    type: String(r['type']),
+    namespace: 'remote',
+    slug: String(r['slug']),
+    displayName: String(r['display_name']),
+    description: String(r['description'] ?? ''),
+    organizationId: String(r['organization_id']),
+    latestVersion: String(r['latest_version']),
+    tags: JSON.parse(String(r['tags_json'] || '[]')),
+    provenance: 'cloud:aivora-api',
+    license: String(r['license'] ?? 'UNSPECIFIED'),
+    compatibility: '',
+    classification: String(r['classification'] ?? 'private'),
+    syncPolicy: 'remote-authorized',
+    status: 'active',
+    metadata: JSON.parse(String(r['metadata_json'] || '{}')),
+    embeddedCounts: { archetypes: 0, rules: 0, knowledge: 0, workflows: 0, mcp: 0 },
+    hasLocalChanges: false,
+    remoteAvailable: true,
+    updateAvailable: false,
+    installationCount: 0,
+    createdAt: String(r['updated_at']),
+    updatedAt: String(r['updated_at']),
+  }));
+
   return c.json({
     since,
     latestSequence: seqRow?.seq ?? 0,
     hasMore: false,
     requiresFullResync: since === 0,
-    organizations: orgs.results ?? [],
-    resources: resources.results ?? [],
+    organizations: mappedOrgs,
+    resources: mappedResources,
     versions: [],
   });
 });

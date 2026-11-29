@@ -253,7 +253,7 @@ interface NavGroup {
           </div>
         }
 
-        @if (!api.localRuntimeOnline()) {
+        @if (api.isLocalOrigin && !api.localRuntimeOnline()) {
           <div class="offline-strip">
             El backend local en <code>http://localhost:4316</code> no responde. Ejecuta
             <code>npm start</code> para habilitar importación ZIP, instalaciones y SQLite local.

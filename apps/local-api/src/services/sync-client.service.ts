@@ -329,15 +329,54 @@ export class SyncClientService {
           .prepare('SELECT * FROM sync_outbox ORDER BY created_at ASC LIMIT 200')
           .all() as Record<string, unknown>[];
 
-        const operations: SyncOutboxOperation[] = outboxRows.map((r) => ({
-          operationId: String(r.operation_id),
-          entityType: r.entity_type as SyncOutboxOperation['entityType'],
-          entityId: String(r.entity_id),
-          action: r.action as 'upsert' | 'delete',
-          baseRevision: Number(r.base_revision),
-          payload: JSON.parse(String(r.payload_json)),
-          createdAt: String(r.created_at),
-        }));
+        const operations: SyncOutboxOperation[] = outboxRows.map((r) => {
+          const entityType = r.entity_type as SyncOutboxOperation['entityType'];
+          const entityId = String(r.entity_id);
+          let payload = JSON.parse(String(r.payload_json)) as Record<string, unknown>;
+
+          if (entityType === 'resource' && r.action === 'upsert') {
+            const resRow = this.db.db
+              .prepare('SELECT * FROM resources WHERE id = ?')
+              .get(entityId) as Record<string, unknown> | undefined;
+            if (resRow) {
+              const orgRow = this.db.db
+                .prepare('SELECT id, slug, name, description, kind FROM organizations WHERE id = ?')
+                .get(String(resRow.organization_id)) as Record<string, unknown> | undefined;
+              payload = {
+                ...payload,
+                organizationId: String(resRow.organization_id),
+                organization: orgRow
+                  ? {
+                      id: String(orgRow.id),
+                      slug: String(orgRow.slug),
+                      name: String(orgRow.name),
+                      description: String(orgRow.description ?? ''),
+                      kind: String(orgRow.kind ?? 'personal'),
+                    }
+                  : undefined,
+                type: String(resRow.type),
+                slug: String(resRow.slug),
+                displayName: String(resRow.display_name),
+                description: String(resRow.description ?? ''),
+                latestVersion: String(resRow.latest_version),
+                tags: JSON.parse(String(resRow.tags_json || '[]')),
+                license: String(resRow.license ?? 'UNSPECIFIED'),
+                classification: String(resRow.classification ?? 'private'),
+                metadata: JSON.parse(String(resRow.metadata_json || '{}')),
+              };
+            }
+          }
+
+          return {
+            operationId: String(r.operation_id),
+            entityType,
+            entityId,
+            action: r.action as 'upsert' | 'delete',
+            baseRevision: Number(r.base_revision),
+            payload,
+            createdAt: String(r.created_at),
+          };
+        });
 
         if (operations.length > 0) {
           const pushRes = await fetch(`${cloudUrl}/api/sync/push`, {

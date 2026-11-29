@@ -62,16 +62,18 @@ export type SyncStatusWithDevice = SyncStatusOverview & {
 export class AivoraApiService {
   private readonly http = inject(HttpClient);
   private readonly base = '/local-api';
-  private readonly isLocalHost =
+  readonly isLocalOrigin =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  private readonly isLocalHost = this.isLocalOrigin;
   private bootstrapPromise: Promise<void> | null = null;
+  private cloudResourcesCache: ResourceRecord[] = [];
 
   readonly localRuntimeOnline = signal<boolean>(false);
   readonly bootstrapped = signal<boolean>(false);
   readonly cloudApiUrl = signal<string>(
     (typeof localStorage !== 'undefined' && localStorage.getItem('aivora_cloud_api_url')) ||
-      'https://aivora-api.osmanjimenez.dev'
+    'https://aivora-api.osmanjimenez.dev'
   );
   readonly organizations = signal<Organization[]>([]);
   readonly activeOrgId = signal<string | null>(null);
@@ -229,6 +231,9 @@ export class AivoraApiService {
       // Never probe /local-api/* on non-localhost origins (e.g. GitHub Pages) to avoid 404 noise.
       if (!this.isLocalHost) {
         this.localRuntimeOnline.set(false);
+        if (this.authSession().mode === 'remote' && this.authSession().token) {
+          await this.loadCloudCatalog().catch(() => undefined);
+        }
         this.bootstrapped.set(true);
         return;
       }
@@ -284,8 +289,33 @@ export class AivoraApiService {
     return firstValueFrom(this.http.get<OperationLogEntry[]>(`${this.base}/logs`));
   }
 
+  async loadCloudCatalog(): Promise<{ organizations: Organization[]; resources: ResourceRecord[] }> {
+    const token = this.authSession().token;
+    if (!token) return { organizations: [], resources: [] };
+    const res = await fetch(`${this.cloudApiUrl()}/api/sync/pull?since=0&limit=200`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return { organizations: [], resources: [] };
+    const data = (await res.json()) as {
+      organizations?: Organization[];
+      resources?: ResourceRecord[];
+    };
+    const orgs = data.organizations ?? [];
+    const resources = data.resources ?? [];
+    this.organizations.set(orgs);
+    this.cloudResourcesCache = resources;
+    if (!this.activeOrgId() && orgs.length > 0) {
+      this.selectOrganization(orgs[0].id);
+    }
+    return { organizations: orgs, resources };
+  }
+
   // Organizations
   async listOrganizations(): Promise<Organization[]> {
+    if (!this.localRuntimeOnline() && this.authSession().token) {
+      const { organizations } = await this.loadCloudCatalog();
+      return organizations;
+    }
     const list = await firstValueFrom(this.http.get<Organization[]>(`${this.base}/organizations`));
     this.organizations.set(list);
     return list;
@@ -325,11 +355,30 @@ export class AivoraApiService {
   }
 
   // Resources
-  listResources(params?: {
+  async listResources(params?: {
     organizationId?: string;
     type?: ResourceType;
     q?: string;
   }): Promise<ResourceRecord[]> {
+    if (!this.localRuntimeOnline() && this.authSession().token) {
+      if (this.cloudResourcesCache.length === 0) {
+        await this.loadCloudCatalog().catch(() => undefined);
+      }
+      const q = params?.q?.trim().toLowerCase();
+      return this.cloudResourcesCache.filter((r) => {
+        if (params?.organizationId && r.organizationId !== params.organizationId) return false;
+        if (params?.type && r.type !== params.type) return false;
+        if (
+          q &&
+          !r.displayName.toLowerCase().includes(q) &&
+          !r.slug.toLowerCase().includes(q) &&
+          !r.description.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      });
+    }
     const query = new URLSearchParams();
     if (params?.organizationId) query.set('organizationId', params.organizationId);
     if (params?.type) query.set('type', params.type);
@@ -920,6 +969,7 @@ export class AivoraApiService {
       JSON.stringify({ mode: 'remote', token: null, expiresAt: null, user: session.user }),
     );
     sessionStorage.setItem('aivora_web_access', JSON.stringify(session));
+    await this.loadCloudCatalog().catch(() => undefined);
     return session;
   }
 

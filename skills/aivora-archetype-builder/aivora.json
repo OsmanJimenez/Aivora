@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "aivora-archetype-builder",
+  "displayName": "Aivora Archetype Builder",
+  "version": "1.0.0",
+  "category": "ai-engineering",
+  "tags": [
+    "archetype-engineering",
+    "role-modeling",
+    "competency-frameworks",
+    "multi-agent-collaboration",
+    "decision-frameworks",
+    "aivora"
+  ],
+  "embedded": {
+    "archetypes": "references/archetypes/",
+    "rules": "references/rules/",
+    "knowledge": "references/knowledge/",
+    "workflows": "references/workflows/"
+  },
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read", "filesystem-write"]
+  },
+  "permissions": ["workspace:read", "workspace:write"],
+  "distribution": {
+    "classification": "public",
+    "syncPolicy": "remote-authorized"
+  }
+}

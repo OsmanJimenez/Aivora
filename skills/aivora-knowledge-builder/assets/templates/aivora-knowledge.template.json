@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "type": "knowledge",
+  "id": "<slug-del-conocimiento>",
+  "displayName": "<Nombre Visible>",
+  "version": "1.0.0",
+  "category": "<categoria>",
+  "tags": ["<tag-1>", "<tag-2>"],
+  "distribution": {
+    "classification": "private",
+    "syncPolicy": "local-only"
+  }
+}

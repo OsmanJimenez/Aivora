@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "type": "skill",
+  "id": "aivora-knowledge-builder",
+  "displayName": "Aivora Knowledge Builder",
+  "version": "1.0.0",
+  "category": "ai-engineering",
+  "tags": [
+    "knowledge-engineering",
+    "repository-analysis",
+    "capability-inventory",
+    "provenance",
+    "incremental-refresh",
+    "aivora"
+  ],
+  "embedded": {
+    "archetypes": "references/archetypes/",
+    "rules": "references/rules/",
+    "knowledge": "references/knowledge/",
+    "workflows": "references/workflows/"
+  },
+  "requirements": {
+    "capabilities": ["agent-skills", "filesystem-read", "filesystem-write"]
+  },
+  "permissions": ["workspace:read", "workspace:write"],
+  "distribution": {
+    "classification": "public",
+    "syncPolicy": "remote-authorized"
+  }
+}

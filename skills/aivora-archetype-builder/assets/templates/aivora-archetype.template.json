@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "type": "archetype",
+  "id": "<slug-del-arquetipo>",
+  "displayName": "<Nombre Visible>",
+  "version": "1.0.0",
+  "category": "<categoria>",
+  "tags": ["<tag-1>", "<tag-2>"],
+  "dependencies": [
+    {
+      "type": "knowledge",
+      "id": "<slug-conocimiento>",
+      "version": "^1.0.0",
+      "relationship": "recommended"
+    }
+  ],
+  "distribution": {
+    "classification": "private",
+    "syncPolicy": "local-only"
+  }
+}

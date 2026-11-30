@@ -26,18 +26,20 @@ import { ProjectService } from './services/project.service.js';
 import { AgentAdaptersService } from './services/agent-adapters.service.js';
 import { WorkingCopyService } from './services/working-copy.service.js';
 import { McpService } from './services/mcp.service.js';
+import { ObservabilityService } from './services/observability.service.js';
 import { SyncClientService } from './services/sync-client.service.js';
 import { HealthService } from './services/health.service.js';
 
 const config = loadConfig();
 const database = new LocalDatabase(config.dbPath);
+const observability = new ObservabilityService(database, config);
 const resourceEngine = new ResourceEngineService(database, config);
 const projectService = new ProjectService(database);
 const agentAdapters = new AgentAdaptersService(database, config, resourceEngine, projectService);
 const workingCopies = new WorkingCopyService(database, config, resourceEngine);
 const mcpService = new McpService(database);
-const syncClient = new SyncClientService(database);
-const healthService = new HealthService(database, config, agentAdapters, syncClient);
+const syncClient = new SyncClientService(database, config, resourceEngine, observability);
+const healthService = new HealthService(database, config, agentAdapters, syncClient, resourceEngine);
 
 const app = new Hono();
 
@@ -71,23 +73,6 @@ app.get('/local-api/version', (c) =>
     port: config.port,
   })
 );
-
-app.get('/local-api/logs', (c) => {
-  const rows = database.db
-    .prepare('SELECT * FROM operation_logs ORDER BY created_at DESC LIMIT 100')
-    .all() as Record<string, unknown>[];
-  return c.json(
-    rows.map((r) => ({
-      id: String(r.id),
-      operation: String(r.operation),
-      status: String(r.status),
-      resourceId: r.resource_id ? String(r.resource_id) : null,
-      summary: String(r.summary),
-      details: JSON.parse(String(r.details_json || '{}')),
-      createdAt: String(r.created_at),
-    }))
-  );
-});
 
 // ========================
 // Organizations
@@ -940,7 +925,8 @@ app.patch('/local-api/resources/:id/sync-policy', async (c) => {
   return c.json(updated);
 });
 
-app.get('/local-api/auth/session', (c) => c.json(syncClient.getAuthSession()));
+// Strict sanitized session DTO — NEVER exposes access/refresh tokens
+app.get('/local-api/auth/session', (c) => c.json(syncClient.getSanitizedAuthSession()));
 
 app.post('/local-api/auth/login', async (c) => {
   const body = (await c.req.json()) as { email: string; password: string; cloudApiUrl?: string };
@@ -968,6 +954,99 @@ app.post('/local-api/sync/pull', async (c) => {
   const result = await syncClient.runManualSync('pull');
   return c.json(result);
 });
+
+app.post('/local-api/sync/reconcile', async (c) => {
+  const result = await syncClient.reconcile();
+  return c.json(result);
+});
+
+app.get('/local-api/sync/storage', async (c) => {
+  const overview = await syncClient.getStorageOverview();
+  return c.json(overview);
+});
+
+// ========================
+// Resource Diagnostics & Verification
+// ========================
+app.get('/local-api/resources/:id/diagnostics', async (c) => {
+  const checkRemote = c.req.query('checkRemote') === 'true';
+  const report = await syncClient.diagnoseResource(c.req.param('id'), checkRemote);
+  return c.json(report);
+});
+
+app.post('/local-api/resources/:id/verify-local', (c) => {
+  const result = resourceEngine.verifyLocalResourceIntegrity(c.req.param('id'));
+  observability.emit({
+    component: 'diagnostics',
+    event: 'LOCAL_INTEGRITY_VERIFIED',
+    category: 'diagnostics',
+    resourceId: c.req.param('id'),
+    stage: 'verify_local',
+    status: result.integrityVerified ? 'ok' : 'failed',
+    errorCode: result.integrityVerified ? null : 'LOCAL_FILES_MISSING',
+    message: result.integrityVerified
+      ? `Integridad local verificada (${result.presentFiles}/${result.expectedFiles} archivos).`
+      : `Faltan ${result.missingFiles.length} archivo(s) y ${result.corruptedFiles.length} corrupto(s).`,
+  });
+  return c.json(result);
+});
+
+app.post('/local-api/resources/:id/verify-remote', async (c) => {
+  const result = await syncClient.verifyRemoteBackup(c.req.param('id'));
+  return c.json(result);
+});
+
+app.post('/local-api/resources/:id/retry-push', async (c) => {
+  const result = await syncClient.pushSingleResource(c.req.param('id'));
+  return c.json(result);
+});
+
+// ========================
+// Structured Observability Logs & Timelines
+// ========================
+app.get('/local-api/logs', (c) => {
+  const res = observability.query({
+    level: c.req.query('level') || undefined,
+    category: c.req.query('category') || undefined,
+    component: c.req.query('component') || undefined,
+    status: c.req.query('status') || undefined,
+    errorCode: c.req.query('errorCode') || undefined,
+    resourceId: c.req.query('resourceId') || undefined,
+    organizationId: c.req.query('organizationId') || undefined,
+    sessionId: c.req.query('sessionId') || undefined,
+    correlationId: c.req.query('correlationId') || undefined,
+    search: c.req.query('search') || undefined,
+    from: c.req.query('from') || undefined,
+    to: c.req.query('to') || undefined,
+    page: Number(c.req.query('page') || 1),
+    pageSize: Number(c.req.query('pageSize') || 50),
+  });
+  return c.json(res);
+});
+
+app.get('/local-api/logs/sessions/:sessionId/timeline', (c) => {
+  return c.json(observability.getSessionTimeline(c.req.param('sessionId')));
+});
+
+app.get('/local-api/logs/config', (c) => c.json(observability.getConfig()));
+
+app.patch('/local-api/logs/config', async (c) => {
+  const body = (await c.req.json()) as {
+    level?: 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
+    retentionDays?: number;
+    budgetBytes?: number;
+  };
+  return c.json(observability.updateConfig(body));
+});
+
+app.get('/local-api/logs/export', (c) => {
+  const data = observability.query({ page: 1, pageSize: 200 });
+  c.header('Content-Type', 'application/json; charset=utf-8');
+  c.header('Content-Disposition', 'attachment; filename="aivora-diagnostics-sanitized.json"');
+  return c.body(JSON.stringify({ exportedAt: new Date().toISOString(), ...data }, null, 2));
+});
+
+app.delete('/local-api/logs', (c) => c.json(observability.clearLogs()));
 
 // ========================
 // Static Angular SPA Serving (same origin :4316)

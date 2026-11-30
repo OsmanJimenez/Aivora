@@ -35,3 +35,10 @@
      - Confirmar **0 errores de consola** y **0 solicitudes HTTP >= 400**.
      - Confirmar ausencia de overflow horizontal injustificado, iconos rotos o botones desproporcionados.
      - Verificar que el Service Worker no sirva una compilación anterior en caché durante pruebas locales.
+
+## 5. Reglas Permanentes de Sincronización Local-First ZIP y Observabilidad
+- **Procesamiento exclusivamente local:** Todo análisis de recursos, compresión/descompresión ZIP, validación de contratos, persistencia SQLite, materialización en filesystem y logs detallados ocurren únicamente en Node.js local (`:4316`).
+- **Cloudflare mínimo (Workers Free + D1 Free + Identra):** El Worker remoto únicamente autentica/autoriza, valida tamaño/hash binario/cuota/revisión y almacena/distribuye el **único ZIP vigente** por recurso autorizado (`Latest Remote Version Only`). Prohibido descomprimir ZIPs, analizar skills o almacenar logs detallados en D1.
+- **Sin falsos éxitos ni exposición de tokens:** Nunca confundir disponibilidad local con respaldo remoto, ni recepción de metadatos con descarga, ni descarga con materialización. Los cursores avanzan únicamente tras aplicación durable y verificación de integridad. Ningún endpoint de estado, sesión o log puede exponer tokens ni secretos.
+- **Quality Gate permanente de persistencia:** Toda modificación de sincronización debe ejecutar `npm run test:sync` (Cold Start aislado desde entorno vacío, Warm Start, Metadata Only, recuperación SQLite/filesystem, reemplazo de versión, límites, seguridad y observabilidad).
+

@@ -14,11 +14,14 @@ import type {
   DiffReport,
   EmbeddedResourceItem,
   LocalProject,
+  ResourceDiagnosticReport,
   ResourceFileEntry,
 } from '@aivora/contracts';
 import { AivoraApiService, type ResourceDetailPayload } from '../../core/aivora-api.service';
 import {
+  formatBytes,
   getClassificationLabel,
+  getConsistencyStatePresentation,
   getInstallationStatusPresentation,
   getResourceTypePresentation,
   getSyncPolicyPresentation,
@@ -255,6 +258,46 @@ function buildFileTree(files: ResourceFileEntry[]): FileTreeNode[] {
                     <atr-icon name="history" size="small" />
                     <span>Ver CHANGELOG.md</span>
                   </button>
+                </div>
+              }
+
+              @if (diagnostic(); as diag) {
+                <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--aiv-border); display: flex; flex-direction: column; gap: 10px;">
+                  <div class="aiv-between">
+                    <h3 class="sec-title" style="margin: 0;">Diagnóstico y Respaldo ZIP</h3>
+                    <atr-badge [tone]="consistencyMeta(diag.consistencyState).tone" appearance="soft" size="small">
+                      {{ consistencyMeta(diag.consistencyState).label }}
+                    </atr-badge>
+                  </div>
+                  <dl class="meta-grid">
+                    <dt>Integridad local</dt>
+                    <dd>{{ diag.local.integrityVerified ? 'Verificada (' + diag.local.presentFiles + '/' + diag.local.expectedFiles + ' archivos)' : 'Incompleta (' + diag.local.missingFiles.length + ' faltantes)' }}</dd>
+                    <dt>Respaldo ZIP remoto</dt>
+                    <dd>{{ diag.remote.hasArchive ? 'Confirmado (v' + diag.remote.version + ', ' + fmtBytes(diag.remote.archiveSize) + ')' : 'Sin paquete ZIP confirmado' }}</dd>
+                    <dt>Última recuperación verificada</dt>
+                    <dd>{{ diag.remote.lastRecoveryVerifiedAt ? formatDiagDate(diag.remote.lastRecoveryVerifiedAt) : 'Pendiente' }}</dd>
+                  </dl>
+                  @if (diag.recommendedAction) {
+                    <p class="aiv-muted" style="margin: 0; font-size: 0.78rem;">{{ diag.recommendedAction }}</p>
+                  }
+                  <div class="aiv-row" style="flex-wrap: wrap; gap: 6px;">
+                    <button type="button" atrButton appearance="outlined" size="small" (click)="runVerifyLocal()">
+                      <atr-icon name="shield" size="small" />
+                      <span>Verificar local</span>
+                    </button>
+                    <button type="button" atrButton appearance="outlined" size="small" (click)="runVerifyRemote()">
+                      <atr-icon name="check-circle" size="small" />
+                      <span>Verificar respaldo remoto</span>
+                    </button>
+                    <button type="button" atrButton appearance="outlined" size="small" (click)="runRetryPush()">
+                      <atr-icon name="arrow-up" size="small" />
+                      <span>Reintentar subida</span>
+                    </button>
+                    <a [routerLink]="['/logs']" [queryParams]="{ resourceId: d.resource.id }" atrButton appearance="text" size="small">
+                      <atr-icon name="activity" size="small" />
+                      <span>Ver logs</span>
+                    </a>
+                  </div>
                 </div>
               }
             </section>
@@ -1232,6 +1275,7 @@ export class ResourceDetailComponent implements OnInit {
   private readonly router = inject(Router);
 
   readonly detail = signal<ResourceDetailPayload | null>(null);
+  readonly diagnostic = signal<ResourceDiagnosticReport | null>(null);
   readonly activeTab = signal<'overview' | 'files' | 'relations' | 'installations' | 'versions'>('overview');
   readonly selectedVersion = signal('');
   readonly versionFiles = signal<ResourceFileEntry[]>([]);
@@ -1356,6 +1400,58 @@ export class ResourceDetailComponent implements OnInit {
     return getClassificationLabel(c);
   }
 
+  consistencyMeta(state: string) {
+    return getConsistencyStatePresentation(state);
+  }
+
+  fmtBytes(b: number | null | undefined): string {
+    return formatBytes(b);
+  }
+
+  formatDiagDate(iso: string): string {
+    return new Date(iso).toLocaleString();
+  }
+
+  async runVerifyLocal(): Promise<void> {
+    const id = this.detail()?.resource.id;
+    if (!id) return;
+    const res = await this.api.verifyResourceLocal(id);
+    this.message.set(
+      res.integrityVerified
+        ? `Integridad local verificada (${res.presentFiles}/${res.expectedFiles} archivos intactos).`
+        : `Integridad incompleta: ${res.missingFiles.length} faltante(s), ${res.corruptedFiles.length} corrupto(s).`
+    );
+    this.diagnostic.set(await this.api.getResourceDiagnostics(id, false).catch(() => null));
+  }
+
+  async runVerifyRemote(): Promise<void> {
+    const id = this.detail()?.resource.id;
+    if (!id) return;
+    this.errorMsg.set('');
+    try {
+      const res = await this.api.verifyResourceRemote(id);
+      if (res.verified) this.message.set(res.message);
+      else this.errorMsg.set(res.message);
+      this.diagnostic.set(await this.api.getResourceDiagnostics(id, false).catch(() => null));
+    } catch (err) {
+      this.errorMsg.set((err as Error).message);
+    }
+  }
+
+  async runRetryPush(): Promise<void> {
+    const id = this.detail()?.resource.id;
+    if (!id) return;
+    this.errorMsg.set('');
+    try {
+      const res = await this.api.retryResourcePush(id);
+      if (res.ok) this.message.set('Respaldo ZIP subido y confirmado remotamente.');
+      else this.errorMsg.set(res.message || 'No se pudo subir el respaldo ZIP.');
+      this.diagnostic.set(await this.api.getResourceDiagnostics(id, false).catch(() => null));
+    } catch (err) {
+      this.errorMsg.set((err as Error).message);
+    }
+  }
+
   exportZip(resourceId: string): void {
     window.open(this.api.exportResourceUrl(resourceId, this.selectedVersion()), '_blank');
   }
@@ -1383,6 +1479,7 @@ export class ResourceDetailComponent implements OnInit {
   }
 
   async load(id: string): Promise<void> {
+    this.diagnostic.set(await this.api.getResourceDiagnostics(id, false).catch(() => null));
     this.errorMsg.set('');
     const [d, projects, agents] = await Promise.all([
       this.api.getResourceDetail(id),

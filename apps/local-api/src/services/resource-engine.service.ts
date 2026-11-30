@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import semver from 'semver';
 import YAML from 'yaml';
@@ -544,6 +544,12 @@ export class ResourceEngineService {
     classification?: ResourceClassification;
     changelog?: string;
     derivedFrom?: Record<string, unknown>;
+    /** Preserve an explicit remote UUID during Pull/Recovery instead of generating a new one. */
+    resourceId?: string;
+    /** Skip enqueuing into sync_outbox (used during Pull/Recovery to prevent Push-Pull loops). */
+    skipOutbox?: boolean;
+    /** Remote revision number to persist when materializing from remote sync. */
+    remoteRevision?: number;
   }): { resource: ResourceRecord; version: ResourceVersion; preview: ParsedResourcePreview } {
     const org = this.db.db
       .prepare('SELECT id, sync_policy FROM organizations WHERE id = ?')
@@ -586,9 +592,27 @@ export class ResourceEngineService {
       manifestHash: preview.manifestHash,
     });
 
-    // Idempotent match: same org + namespace + type + slug + version + identical SHA-256 -> return existing cleanly
+    // Idempotent match: same org + namespace + type + slug + version + identical SHA-256
+    // Still materialize missing files on disk if filesystem was damaged (repair scenario)
     const idemp = preview.duplicates.find((d) => d.kind === 'idempotent-match');
     if (idemp) {
+      const versionDir = join(this.config.versionsDir, idemp.existingResourceId, idemp.existingVersion);
+      mkdirSync(versionDir, { recursive: true });
+      for (const file of params.files) {
+        const hash = sha256Buffer(file.content);
+        const objPath = join(this.config.objectsDir, hash);
+        if (!existsSync(objPath)) writeFileSync(objPath, file.content);
+        const snapPath = join(versionDir, file.relativePath);
+        if (!existsSync(snapPath)) {
+          mkdirSync(dirname(snapPath), { recursive: true });
+          writeFileSync(snapPath, file.content);
+        }
+      }
+      if (params.remoteRevision != null) {
+        this.db.db
+          .prepare('UPDATE resources SET revision = ?, remote_available = 1, updated_at = ? WHERE id = ?')
+          .run(params.remoteRevision, now, idemp.existingResourceId);
+      }
       return {
         resource: this.getResourceById(idemp.existingResourceId)!,
         version: this.getVersion(idemp.existingResourceId, idemp.existingVersion)!,
@@ -596,15 +620,23 @@ export class ResourceEngineService {
       };
     }
 
-    const existing = this.db.db
-      .prepare(
-        'SELECT id, latest_version FROM resources WHERE organization_id = ? AND namespace = ? AND type = ? AND slug = ?'
-      )
-      .get(params.organizationId, effectiveNamespace, preview.type, preview.slug) as
-      | { id: string; latest_version: string }
-      | undefined;
+    const existingById = params.resourceId
+      ? (this.db.db
+          .prepare('SELECT id, latest_version FROM resources WHERE id = ?')
+          .get(params.resourceId) as { id: string; latest_version: string } | undefined)
+      : undefined;
 
-    const resourceId = existing?.id ?? randomUUID();
+    const existing =
+      existingById ??
+      (this.db.db
+        .prepare(
+          'SELECT id, latest_version FROM resources WHERE organization_id = ? AND namespace = ? AND type = ? AND slug = ?'
+        )
+        .get(params.organizationId, effectiveNamespace, preview.type, preview.slug) as
+        | { id: string; latest_version: string }
+        | undefined);
+
+    const resourceId = existing?.id ?? params.resourceId ?? randomUUID();
 
     // Check immutability: same resource + version cannot be overwritten silently
     if (existing) {
@@ -843,14 +875,20 @@ export class ResourceEngineService {
       }
     }
 
-    // Queue outbox ONLY if remote-authorized
-    if (effectiveSyncPolicy === 'remote-authorized') {
+    // Queue outbox ONLY if remote-authorized and not skipped (prevents Push-Pull loops)
+    if (effectiveSyncPolicy === 'remote-authorized' && !params.skipOutbox) {
       this.enqueueOutbox('resource', resourceId, 'upsert', {
         resourceId,
         version: preview.version,
         slug: preview.slug,
         type: preview.type,
       });
+    }
+
+    if (params.remoteRevision != null) {
+      this.db.db
+        .prepare('UPDATE resources SET revision = ?, remote_available = 1 WHERE id = ?')
+        .run(params.remoteRevision, resourceId);
     }
 
     this.db.logOperation(
@@ -1327,6 +1365,134 @@ export class ResourceEngineService {
     }
     this.db.db.prepare('DELETE FROM resources WHERE id = ?').run(resourceId);
     this.db.logOperation('resource.delete', 'completed', `Recurso ${res.displayName} eliminado`, resourceId);
+  }
+
+  getVersionFilesWithContent(resourceId: string, version: string): ExtractedFile[] {
+    const ver = this.getVersion(resourceId, version);
+    if (!ver) {
+      throw new Error(`Versión ${version} no encontrada para el recurso ${resourceId}.`);
+    }
+    const entries = this.db.db
+      .prepare('SELECT relative_path, sha256 FROM resource_version_files WHERE version_id = ? ORDER BY relative_path ASC')
+      .all(ver.id) as { relative_path: string; sha256: string }[];
+    const versionDir = join(this.config.versionsDir, resourceId, version);
+    const result: ExtractedFile[] = [];
+
+    for (const entry of entries) {
+      const snapPath = join(versionDir, entry.relative_path);
+      const objPath = join(this.config.objectsDir, entry.sha256);
+      if (existsSync(snapPath)) {
+        result.push({ relativePath: entry.relative_path, content: readFileSync(snapPath) });
+      } else if (existsSync(objPath)) {
+        result.push({ relativePath: entry.relative_path, content: readFileSync(objPath) });
+      } else {
+        throw new Error(
+          `Archivo local faltante para ${resourceId}@${version}: ${entry.relative_path}`
+        );
+      }
+    }
+    return result;
+  }
+
+  verifyLocalResourceIntegrity(resourceId: string): {
+    hasSqliteRecord: boolean;
+    hasVersionRecord: boolean;
+    version: string | null;
+    expectedFiles: number;
+    presentFiles: number;
+    missingFiles: string[];
+    corruptedFiles: string[];
+    integrityVerified: boolean;
+    totalLocalBytes: number;
+  } {
+    const res = this.getResourceById(resourceId);
+    if (!res) {
+      return {
+        hasSqliteRecord: false,
+        hasVersionRecord: false,
+        version: null,
+        expectedFiles: 0,
+        presentFiles: 0,
+        missingFiles: [],
+        corruptedFiles: [],
+        integrityVerified: false,
+        totalLocalBytes: 0,
+      };
+    }
+
+    const ver = this.getVersion(resourceId, res.latestVersion);
+    if (!ver) {
+      return {
+        hasSqliteRecord: true,
+        hasVersionRecord: false,
+        version: res.latestVersion,
+        expectedFiles: 0,
+        presentFiles: 0,
+        missingFiles: [],
+        corruptedFiles: [],
+        integrityVerified: false,
+        totalLocalBytes: 0,
+      };
+    }
+
+    const entries = this.db.db
+      .prepare('SELECT relative_path, sha256 FROM resource_version_files WHERE version_id = ? ORDER BY relative_path ASC')
+      .all(ver.id) as { relative_path: string; sha256: string }[];
+    const versionDir = join(this.config.versionsDir, resourceId, res.latestVersion);
+    const missingFiles: string[] = [];
+    const corruptedFiles: string[] = [];
+    let presentFiles = 0;
+    let totalLocalBytes = 0;
+
+    for (const entry of entries) {
+      const snapPath = join(versionDir, entry.relative_path);
+      if (!existsSync(snapPath)) {
+        missingFiles.push(entry.relative_path);
+        continue;
+      }
+      const buf = readFileSync(snapPath);
+      totalLocalBytes += buf.length;
+      const actualHash = sha256Buffer(buf);
+      if (actualHash !== entry.sha256) {
+        corruptedFiles.push(entry.relative_path);
+      } else {
+        presentFiles++;
+      }
+    }
+
+    return {
+      hasSqliteRecord: true,
+      hasVersionRecord: true,
+      version: res.latestVersion,
+      expectedFiles: entries.length,
+      presentFiles,
+      missingFiles,
+      corruptedFiles,
+      integrityVerified:
+        entries.length > 0 && missingFiles.length === 0 && corruptedFiles.length === 0,
+      totalLocalBytes,
+    };
+  }
+
+  scanUnregisteredLocalDirs(): { resourceId: string; versions: string[]; path: string }[] {
+    if (!existsSync(this.config.versionsDir)) return [];
+    const registeredIds = new Set<string>(
+      (this.db.db.prepare('SELECT id FROM resources').all() as { id: string }[]).map((r) => r.id)
+    );
+    const orphanDirs: { resourceId: string; versions: string[]; path: string }[] = [];
+    for (const entry of readdirSync(this.config.versionsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (!registeredIds.has(entry.name)) {
+        const resPath = join(this.config.versionsDir, entry.name);
+        const versions = readdirSync(resPath, { withFileTypes: true })
+          .filter((v) => v.isDirectory())
+          .map((v) => v.name);
+        if (versions.length > 0) {
+          orphanDirs.push({ resourceId: entry.name, versions, path: resPath });
+        }
+      }
+    }
+    return orphanDirs;
   }
 
   private mapResourceRow(row: Record<string, unknown>): ResourceRecord {

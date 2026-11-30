@@ -22,6 +22,7 @@
     "build:cloud-api": "npm --workspace=@aivora/cloud-api run typecheck",
     "typecheck": "npm run build:contracts && npm --workspace=@aivora/local-api run typecheck && npm --workspace=@aivora/cloud-api run typecheck && npm --workspace=@aivora/web run typecheck",
     "audit:ui": "node scripts/audit-ui.mjs",
+    "test:sync": "node scripts/test-sync-persistence.mjs",
     "db:migrate:local": "npm --workspace=@aivora/cloud-api run db:migrate:local",
     "db:migrate:remote": "npm --workspace=@aivora/cloud-api run db:migrate:remote"
   }

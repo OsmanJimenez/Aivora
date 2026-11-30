@@ -362,6 +362,99 @@ export class LocalDatabase {
       );
     `);
 
+    // Migration v4: structured observability logs, outbox status tracking, enhanced sync_sessions, and remote_archive_state
+    if (!applied.has(4)) {
+      const outboxCols = (
+        this.db.prepare("PRAGMA table_info('sync_outbox')").all() as { name: string }[]
+      ).map((c) => c.name);
+      if (!outboxCols.includes('status')) {
+        this.db.exec("ALTER TABLE sync_outbox ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';");
+      }
+      if (!outboxCols.includes('last_error_code')) {
+        this.db.exec('ALTER TABLE sync_outbox ADD COLUMN last_error_code TEXT;');
+      }
+      if (!outboxCols.includes('last_error')) {
+        this.db.exec('ALTER TABLE sync_outbox ADD COLUMN last_error TEXT;');
+      }
+      if (!outboxCols.includes('retry_count')) {
+        this.db.exec('ALTER TABLE sync_outbox ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!outboxCols.includes('updated_at')) {
+        this.db.exec('ALTER TABLE sync_outbox ADD COLUMN updated_at TEXT;');
+      }
+
+      const sessionCols = (
+        this.db.prepare("PRAGMA table_info('sync_sessions')").all() as { name: string }[]
+      ).map((c) => c.name);
+      if (!sessionCols.includes('correlation_id')) {
+        this.db.exec('ALTER TABLE sync_sessions ADD COLUMN correlation_id TEXT;');
+      }
+      if (!sessionCols.includes('summary_text')) {
+        this.db.exec('ALTER TABLE sync_sessions ADD COLUMN summary_text TEXT;');
+      }
+      if (!sessionCols.includes('counters_json')) {
+        this.db.exec('ALTER TABLE sync_sessions ADD COLUMN counters_json TEXT;');
+      }
+      if (!sessionCols.includes('error_code')) {
+        this.db.exec('ALTER TABLE sync_sessions ADD COLUMN error_code TEXT;');
+      }
+      if (!sessionCols.includes('started_at')) {
+        this.db.exec('ALTER TABLE sync_sessions ADD COLUMN started_at TEXT;');
+      }
+
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS remote_archive_state (
+          resource_id TEXT PRIMARY KEY,
+          remote_version TEXT,
+          remote_revision INTEGER,
+          archive_sha256 TEXT,
+          archive_size INTEGER NOT NULL DEFAULT 0,
+          has_archive INTEGER NOT NULL DEFAULT 0,
+          last_confirmed_at TEXT,
+          last_recovery_verified_at TEXT,
+          last_checked_at TEXT NOT NULL,
+          last_error_code TEXT,
+          last_error TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS structured_logs (
+          id TEXT PRIMARY KEY,
+          timestamp TEXT NOT NULL,
+          level TEXT NOT NULL,
+          component TEXT NOT NULL,
+          event TEXT NOT NULL,
+          category TEXT NOT NULL,
+          operation_id TEXT,
+          correlation_id TEXT,
+          session_id TEXT,
+          device_id TEXT NOT NULL,
+          resource_id TEXT,
+          organization_id TEXT,
+          version TEXT,
+          revision INTEGER,
+          stage TEXT,
+          status TEXT NOT NULL,
+          duration_ms INTEGER,
+          bytes_processed INTEGER,
+          error_code TEXT,
+          message TEXT NOT NULL,
+          context_json TEXT NOT NULL DEFAULT '{}',
+          recommended_action TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_slogs_ts ON structured_logs(timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_slogs_session ON structured_logs(session_id, timestamp ASC);
+        CREATE INDEX IF NOT EXISTS idx_slogs_corr ON structured_logs(correlation_id);
+        CREATE INDEX IF NOT EXISTS idx_slogs_res ON structured_logs(resource_id, timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_slogs_level ON structured_logs(level);
+        CREATE INDEX IF NOT EXISTS idx_slogs_err ON structured_logs(error_code);
+      `);
+
+      this.db
+        .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(4, new Date().toISOString());
+    }
+
     // Ensure a deviceId exists in app_settings
     const existingDevice = this.getSetting<string>('deviceId');
     if (!existingDevice) {

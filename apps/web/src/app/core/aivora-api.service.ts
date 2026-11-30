@@ -18,18 +18,27 @@ import type {
   InstallationRecord,
   LocalProject,
   McpServerConfig,
+  ObservabilityLogLevel,
   OperationLogEntry,
   Organization,
+  ResourceDiagnosticReport,
   ResourceFileEntry,
   ResourceRecord,
   ResourceRelation,
   ResourceType,
   ResourceVersion,
+  SanitizedAuthSession,
+  StorageOverview,
+  StructuredLogQueryResult,
   SyncPolicy,
+  SyncSessionRecord,
   SyncStatusOverview,
+  SyncTimelineStep,
   TaskSpecification,
   WorkingCopyRecord,
 } from '@aivora/contracts';
+
+export type { SyncSessionRecord };
 
 export interface ResourceDetailPayload {
   resource: ResourceRecord;
@@ -42,21 +51,7 @@ export interface ResourceDetailPayload {
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-export interface SyncSessionRecord {
-  id: string;
-  direction: 'push' | 'pull' | 'both';
-  status: 'completed' | 'partial_conflict' | 'error';
-  uploaded: { entityId: string; label: string; action: string }[];
-  downloaded: { entityId: string; label: string; action: string }[];
-  conflictsCount: number;
-  errorMessage: string | null;
-  finishedAt: string;
-}
-
-export type SyncStatusWithDevice = SyncStatusOverview & {
-  deviceName?: string;
-  session?: AuthSession;
-};
+export type SyncStatusWithDevice = SyncStatusOverview;
 
 @Injectable({ providedIn: 'root' })
 export class AivoraApiService {
@@ -248,7 +243,12 @@ export class AivoraApiService {
         this.organizations.set(orgs);
         this.syncStatus.set(syncStatus);
         if (syncStatus.session) {
-          this.authSession.set(syncStatus.session);
+          this.authSession.set({
+            mode: syncStatus.session.mode,
+            token: null,
+            expiresAt: syncStatus.session.expiresAt,
+            user: syncStatus.session.user,
+          });
         }
         this.localRuntimeOnline.set(true);
 
@@ -885,7 +885,14 @@ export class AivoraApiService {
   async getSyncStatus(): Promise<SyncStatusWithDevice> {
     const st = await firstValueFrom(this.http.get<SyncStatusWithDevice>(`${this.base}/sync/status`));
     this.syncStatus.set(st);
-    if (st.session) this.authSession.set(st.session);
+    if (st.session) {
+      this.authSession.set({
+        mode: st.session.mode,
+        token: null,
+        expiresAt: st.session.expiresAt,
+        user: st.session.user,
+      });
+    }
     return st;
   }
 
@@ -1025,5 +1032,116 @@ export class AivoraApiService {
       this.syncRunning.set(false);
       this.syncPhase.set(null);
     }
+  }
+
+  async reconcileSync(): Promise<{
+    rebuiltFromLocalFiles: number;
+    queuedForPush: number;
+    recoveredFromRemote: number;
+    metadataOnlyDetected: number;
+    session: SyncSessionRecord | null;
+  }> {
+    this.syncRunning.set(true);
+    this.syncPhase.set('Reconciliando catálogo remoto, SQLite y filesystem...');
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          rebuiltFromLocalFiles: number;
+          queuedForPush: number;
+          recoveredFromRemote: number;
+          metadataOnlyDetected: number;
+          session: SyncSessionRecord | null;
+        }>(`${this.base}/sync/reconcile`, {})
+      );
+      await this.getSyncStatus();
+      return res;
+    } finally {
+      this.syncRunning.set(false);
+      this.syncPhase.set(null);
+    }
+  }
+
+  getStorageOverview(): Promise<StorageOverview> {
+    return firstValueFrom(this.http.get<StorageOverview>(`${this.base}/sync/storage`));
+  }
+
+  getResourceDiagnostics(id: string, checkRemote = false): Promise<ResourceDiagnosticReport> {
+    return firstValueFrom(
+      this.http.get<ResourceDiagnosticReport>(`${this.base}/resources/${id}/diagnostics?checkRemote=${checkRemote}`)
+    );
+  }
+
+  verifyResourceLocal(id: string): Promise<ResourceDiagnosticReport['local']> {
+    return firstValueFrom(
+      this.http.post<ResourceDiagnosticReport['local']>(`${this.base}/resources/${id}/verify-local`, {})
+    );
+  }
+
+  verifyResourceRemote(id: string): Promise<{
+    verified: boolean;
+    archiveSize: number;
+    archiveSha256: string | null;
+    fileCount: number;
+    errorCode: string | null;
+    message: string;
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        verified: boolean;
+        archiveSize: number;
+        archiveSha256: string | null;
+        fileCount: number;
+        errorCode: string | null;
+        message: string;
+      }>(`${this.base}/resources/${id}/verify-remote`, {})
+    );
+  }
+
+  retryResourcePush(id: string): Promise<{ ok: boolean; status: string; message?: string; errorCode?: string }> {
+    return firstValueFrom(
+      this.http.post<{ ok: boolean; status: string; message?: string; errorCode?: string }>(
+        `${this.base}/resources/${id}/retry-push`,
+        {}
+      )
+    );
+  }
+
+  queryStructuredLogs(params: Record<string, string | number | undefined>): Promise<StructuredLogQueryResult> {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== '') qs.set(k, String(v));
+    }
+    return firstValueFrom(
+      this.http.get<StructuredLogQueryResult>(`${this.base}/logs${qs.toString() ? `?${qs}` : ''}`)
+    );
+  }
+
+  getSessionTimeline(sessionId: string): Promise<SyncTimelineStep[]> {
+    return firstValueFrom(this.http.get<SyncTimelineStep[]>(`${this.base}/logs/sessions/${sessionId}/timeline`));
+  }
+
+  getLogsConfig(): Promise<{ level: ObservabilityLogLevel; retentionDays: number; budgetBytes: number }> {
+    return firstValueFrom(
+      this.http.get<{ level: ObservabilityLogLevel; retentionDays: number; budgetBytes: number }>(
+        `${this.base}/logs/config`
+      )
+    );
+  }
+
+  updateLogsConfig(patch: {
+    level?: ObservabilityLogLevel;
+    retentionDays?: number;
+    budgetBytes?: number;
+  }): Promise<{ level: ObservabilityLogLevel; retentionDays: number; budgetBytes: number }> {
+    return firstValueFrom(
+      this.http.patch<{ level: ObservabilityLogLevel; retentionDays: number; budgetBytes: number }>(
+        `${this.base}/logs/config`,
+        patch
+      )
+    );
+  }
+
+  clearStructuredLogs(): Promise<{ deletedRows: number }> {
+    return firstValueFrom(this.http.delete<{ deletedRows: number }>(`${this.base}/logs`));
   }
 }

@@ -6,11 +6,19 @@ import { AtralumeCard } from '@osmanjimenez/atralume/card';
 import { AtralumeBadge } from '@osmanjimenez/atralume/badge';
 import { AtralumeIcon } from '@osmanjimenez/atralume/icon';
 import { AtralumeEmptyState } from '@osmanjimenez/atralume/empty-state';
+import { AtralumeProgressBar } from '@osmanjimenez/atralume/progress';
+import type { StorageOverview, SyncTimelineStep } from '@aivora/contracts';
 import {
   AivoraApiService,
   type SyncSessionRecord,
   type SyncStatusWithDevice,
 } from '../../core/aivora-api.service';
+import {
+  formatBytes,
+  getSyncSessionStatusPresentation,
+} from '../../core/presentation/labels';
+import { PageHeaderComponent } from '../../shared/page-header.component';
+import { BannerComponent } from '../../shared/banner.component';
 
 @Component({
   selector: 'aivora-sync-center',
@@ -23,61 +31,69 @@ import {
     AtralumeBadge,
     AtralumeIcon,
     AtralumeEmptyState,
+    AtralumeProgressBar,
+    PageHeaderComponent,
+    BannerComponent,
   ],
   template: `
-    <div class="aiv-page" style="max-width: 960px;">
-      <div class="aiv-page-header">
-        <div>
-          <h1>Centro de sincronización</h1>
-          <p>
-            Sube y baja cambios incrementales entre tu SQLite local y Cloudflare D1 (solo recursos autorizados; <code>local-only</code> jamás sale del dispositivo).
-          </p>
-        </div>
-        <div class="aiv-header-actions">
-          <button
-            atrButton
-            type="button"
-            size="small"
-            appearance="outlined"
-            [disabled]="api.syncRunning() || !status()?.authenticated"
-            (click)="run('push')"
-          >
-            <atr-icon name="arrow-up" size="small" />
-            <span>Subir cambios</span>
-          </button>
-          <button
-            atrButton
-            type="button"
-            size="small"
-            appearance="outlined"
-            [disabled]="api.syncRunning() || !status()?.authenticated"
-            (click)="run('pull')"
-          >
-            <atr-icon name="arrow-down" size="small" />
-            <span>Bajar cambios</span>
-          </button>
-          <button
-            atrButton
-            type="button"
-            size="small"
-            appearance="filled"
-            [loading]="api.syncRunning()"
-            [disabled]="!status()?.authenticated"
-            (click)="run('both')"
-          >
-            <atr-icon name="refresh" size="small" />
-            <span>Sincronizar ahora</span>
-          </button>
-        </div>
-      </div>
+    <div class="aiv-page" style="max-width: 1080px;">
+      <aiv-page-header
+        title="Centro de sincronización ZIP"
+        subtitle="Transferencia binaria local-first: Cloudflare D1 conserva únicamente el ZIP vigente por recurso autorizado; todo análisis y materialización ocurre localmente."
+      >
+        <button
+          atrButton
+          type="button"
+          size="small"
+          appearance="outlined"
+          [disabled]="api.syncRunning()"
+          (click)="reconcile()"
+        >
+          <atr-icon name="shield" size="small" />
+          <span>Reconciliar</span>
+        </button>
+        <button
+          atrButton
+          type="button"
+          size="small"
+          appearance="outlined"
+          [disabled]="api.syncRunning() || !status()?.authenticated"
+          (click)="run('push')"
+        >
+          <atr-icon name="arrow-up" size="small" />
+          <span>Subir ZIPs</span>
+        </button>
+        <button
+          atrButton
+          type="button"
+          size="small"
+          appearance="outlined"
+          [disabled]="api.syncRunning() || !status()?.authenticated"
+          (click)="run('pull')"
+        >
+          <atr-icon name="arrow-down" size="small" />
+          <span>Bajar ZIPs</span>
+        </button>
+        <button
+          atrButton
+          type="button"
+          size="small"
+          appearance="filled"
+          [loading]="api.syncRunning()"
+          [disabled]="!status()?.authenticated"
+          (click)="run('both')"
+        >
+          <atr-icon name="refresh" size="small" />
+          <span>Sincronizar ahora</span>
+        </button>
+      </aiv-page-header>
 
       @if (status(); as s) {
-        <!-- 4 KPI Cards estilo Trazena -->
         <div class="aiv-grid-4">
           <atr-card appearance="outlined">
             <div class="stat-inner">
-              <span class="stat-label">Sesión</span>
-              <strong>{{ s.authenticated ? 'Propietario remoto' : 'Solo local' }}</strong>
+              <span class="stat-label">Sesión y protocolo</span>
+              <strong>{{ s.authenticated ? 'Remoto v' + s.protocolVersion : 'Solo local' }}</strong>
             </div>
           </atr-card>
           <atr-card appearance="outlined">
@@ -94,23 +110,87 @@ import {
           </atr-card>
           <atr-card appearance="outlined">
             <div class="stat-inner">
-              <span class="stat-label">Última sincronización</span>
+              <span class="stat-label">Última confirmación</span>
               <strong class="small-val">{{ formatDate(s.lastSyncedAt) }}</strong>
             </div>
           </atr-card>
         </div>
 
         @if (api.syncPhase(); as phase) {
-          <div class="aiv-banner-info" role="status">{{ phase }}</div>
+          <aiv-banner tone="info">{{ phase }}</aiv-banner>
         }
         @if (message()) {
-          <div class="aiv-banner-info" role="status">{{ message() }}</div>
+          <aiv-banner tone="info">{{ message() }}</aiv-banner>
         }
         @if (errorMsg() || s.lastError) {
-          <div class="aiv-banner-error" role="alert">{{ errorMsg() || s.lastError }}</div>
+          <aiv-banner tone="error">{{ errorMsg() || s.lastError }}</aiv-banner>
         }
 
-        <!-- Dispositivo actual + Sesión -->
+        <!-- Almacenamiento Remoto vs Local -->
+        @if (storage(); as st) {
+          <div class="aiv-grid-2">
+            <atr-card appearance="outlined">
+              <div class="card-inner">
+                <div class="aiv-between">
+                  <h2>Almacenamiento remoto (ZIP vigentes en D1)</h2>
+                  @if (st.remote; as rem) {
+                    <atr-badge
+                      [tone]="rem.alertLevel === 'ok' ? 'success' : rem.alertLevel === 'warning' ? 'warning' : 'error'"
+                      appearance="soft"
+                      size="small"
+                    >
+                      {{ (rem.usageRatio * 100).toFixed(1) }} % usado
+                    </atr-badge>
+                  } @else {
+                    <atr-badge tone="neutral" appearance="soft" size="small">Sin datos remotos</atr-badge>
+                  }
+                </div>
+
+                @if (st.remote; as rem) {
+                  <atr-progress-bar
+                    label="Uso de presupuesto remoto ZIP"
+                    [value]="Math.min(100, Math.round(rem.usageRatio * 100))"
+                  />
+                  <div class="metrics-row">
+                    <span>Usado: <strong>{{ fmtBytes(rem.usedArchiveBytes) }}</strong></span>
+                    <span>Presupuesto: <strong>{{ fmtBytes(rem.budgetBytes) }}</strong></span>
+                    <span>Paquetes ZIP: <strong>{{ rem.activePackagesCount }}</strong></span>
+                    <span>Promedio: <strong>{{ fmtBytes(rem.averagePackageBytes) }}</strong></span>
+                  </div>
+                  @if (rem.metadataOnlyCount > 0) {
+                    <aiv-banner tone="warning">
+                      {{ rem.metadataOnlyCount }} recurso(s) en Cloudflare tienen metadatos pero carecen de paquete ZIP. Ejecuta Subir ZIPs desde el dispositivo origen.
+                    </aiv-banner>
+                  }
+                } @else {
+                  <p class="aiv-muted" style="margin: 0; font-size: 0.82rem;">
+                    {{ st.remoteError || 'Inicia sesión para consultar la cuota remota de Cloudflare D1.' }}
+                  </p>
+                }
+              </div>
+            </atr-card>
+
+            <atr-card appearance="outlined">
+              <div class="card-inner">
+                <div class="aiv-between">
+                  <h2>Almacenamiento local (SQLite + versiones + logs)</h2>
+                  <atr-badge tone="neutral" appearance="soft" size="small">{{ fmtBytes(st.local.totalBytes) }}</atr-badge>
+                </div>
+                <div class="metrics-row">
+                  <span>SQLite: <strong>{{ fmtBytes(st.local.dbBytes) }}</strong></span>
+                  <span>Objetos CAS: <strong>{{ fmtBytes(st.local.objectsBytes) }}</strong></span>
+                  <span>Versiones ({{ st.local.versionsCount }}): <strong>{{ fmtBytes(st.local.versionsBytes) }}</strong></span>
+                  <span>Logs locales: <strong>{{ fmtBytes(st.local.logsBytes) }}</strong> / {{ fmtBytes(st.local.logBudgetBytes) }}</span>
+                </div>
+                <p class="aiv-muted" style="margin: 0; font-size: 0.78rem;">
+                  Retención de logs: {{ st.local.logRetentionDays }} días · Versiones locales sin referencias: {{ st.local.unreferencedVersionsCount }}.
+                </p>
+              </div>
+            </atr-card>
+          </div>
+        }
+
+        <!-- Dispositivo y Cuenta -->
         <div class="aiv-grid-2">
           <atr-card appearance="outlined">
             <div class="card-inner">
@@ -131,9 +211,7 @@ import {
                   Guardar nombre
                 </button>
               </div>
-              <p class="aiv-mono aiv-muted" style="margin: 0; font-size: 0.76rem;">
-                ID: {{ s.deviceId }}
-              </p>
+              <p class="aiv-mono aiv-muted" style="margin: 0; font-size: 0.75rem;">ID: {{ s.deviceId }}</p>
             </div>
           </atr-card>
 
@@ -145,13 +223,17 @@ import {
                   {{ s.authenticated ? s.ownerEmail : 'Sin sesión remota' }}
                 </atr-badge>
               </div>
-              <p class="aiv-muted" style="margin: 0; font-size: 0.83rem;">
-                API remota: <code class="aiv-mono">{{ s.cloudUrl || 'No configurada (modo 100 % local)' }}</code>
+              <p class="aiv-muted" style="margin: 0; font-size: 0.82rem;">
+                Worker: <code class="aiv-mono">{{ s.cloudUrl || 'No configurado (solo local)' }}</code>
               </p>
               <div class="aiv-row">
                 <a routerLink="/login" atrButton appearance="filled" size="small">
                   <atr-icon name="user" size="small" />
                   <span>{{ s.authenticated ? 'Cambiar cuenta' : 'Iniciar sesión' }}</span>
+                </a>
+                <a routerLink="/logs" atrButton appearance="outlined" size="small">
+                  <atr-icon name="activity" size="small" />
+                  <span>Ver Centro de logs</span>
                 </a>
                 @if (s.authenticated) {
                   <button atrButton type="button" appearance="outlined" size="small" (click)="logout()">
@@ -164,56 +246,91 @@ import {
           </atr-card>
         </div>
 
-        <!-- Historial de sincronizaciones estilo Trazena -->
+        <!-- Historial de sesiones con resumen separado y Timeline expandible -->
         <atr-card appearance="outlined">
           <div class="card-inner">
-            <h2>Historial de sincronizaciones ({{ sessions().length }})</h2>
+            <h2>Historial de sincronizaciones y timeline ({{ sessions().length }})</h2>
             @if (sessions().length > 0) {
               <div class="sessions-list">
                 @for (sess of sessions(); track sess.id) {
                   <div class="session-item">
                     <div class="aiv-between">
                       <div class="aiv-row">
-                        <strong>
-                          {{
-                            sess.status === 'completed'
-                              ? 'Sincronización completada'
-                              : sess.status === 'partial_conflict'
-                                ? 'Completada con conflictos'
-                                : 'Error de sincronización'
-                          }}
-                        </strong>
-                        <atr-badge tone="neutral" appearance="outlined" size="small">
-                          {{
-                            sess.direction === 'push'
-                              ? 'Subida (Push)'
-                              : sess.direction === 'pull'
-                                ? 'Bajada (Pull)'
-                                : 'Bidireccional'
-                          }}
+                        <atr-badge [tone]="sessionPres(sess.status).tone" appearance="soft" size="small">
+                          {{ sessionPres(sess.status).label }}
                         </atr-badge>
+                        <atr-badge tone="neutral" appearance="outlined" size="small">
+                          {{ directionLabel(sess.direction) }}
+                        </atr-badge>
+                        <span class="aiv-mono aiv-muted" style="font-size: 0.74rem;">
+                          Cursor {{ sess.counters.consistency.initialCursor }} → {{ sess.counters.consistency.finalCursor }}
+                        </span>
                       </div>
-                      <span class="aiv-muted" style="font-size: 0.76rem;">{{ formatDate(sess.finishedAt) }}</span>
+                      <div class="aiv-row">
+                        <span class="aiv-muted" style="font-size: 0.76rem;">{{ formatDate(sess.finishedAt) }}</span>
+                        <button
+                          atrButton
+                          type="button"
+                          size="small"
+                          appearance="text"
+                          (click)="toggleTimeline(sess.id)"
+                        >
+                          {{ expandedSessionId() === sess.id ? 'Ocultar timeline' : 'Ver timeline' }}
+                        </button>
+                      </div>
                     </div>
 
-                    @if (sess.uploaded.length > 0) {
-                      <div class="session-group">
-                        <span class="group-title">↑ Subidos ({{ sess.uploaded.length }}):</span>
-                        @for (u of sess.uploaded; track u.entityId + u.action) {
-                          <div class="entry">{{ u.label }} — {{ u.action }}</div>
-                        }
+                    <!-- Contadores separados: Subida / Descarga / Consistencia -->
+                    <div class="counters-grid">
+                      <div class="counter-box">
+                        <span class="counter-title">Subida (Push)</span>
+                        <small>
+                          Pendientes: {{ sess.counters.push.pending }} · Confirmados: {{ sess.counters.push.confirmed }} ·
+                          {{ fmtBytes(sess.counters.push.bytesTransferred) }} · Errores: {{ sess.counters.push.errors }}
+                        </small>
                       </div>
-                    }
-                    @if (sess.downloaded.length > 0) {
-                      <div class="session-group">
-                        <span class="group-title">↓ Descargados ({{ sess.downloaded.length }}):</span>
-                        @for (d of sess.downloaded; track d.entityId + d.action) {
-                          <div class="entry">{{ d.label }} — {{ d.action }}</div>
-                        }
+                      <div class="counter-box">
+                        <span class="counter-title">Descarga (Pull)</span>
+                        <small>
+                          Detectados: {{ sess.counters.pull.detected }} · Descargados: {{ sess.counters.pull.downloaded }} ·
+                          Materializados: {{ sess.counters.pull.materialized }} · Archivos: {{ sess.counters.pull.filesRecovered }} ·
+                          Sin ZIP: {{ sess.counters.pull.missingRemoteArchive }}
+                        </small>
                       </div>
+                    </div>
+
+                    @if (sess.summaryText) {
+                      <p class="aiv-muted" style="margin: 0; font-size: 0.8rem;">{{ sess.summaryText }}</p>
                     }
                     @if (sess.errorMessage) {
-                      <div style="color: var(--aiv-danger); font-size: 0.8rem;">{{ sess.errorMessage }}</div>
+                      <div style="color: var(--aiv-danger); font-size: 0.8rem;">
+                        {{ sess.errorCode ? '[' + sess.errorCode + '] ' : '' }}{{ sess.errorMessage }}
+                      </div>
+                    }
+
+                    @if (expandedSessionId() === sess.id) {
+                      <div class="timeline-box">
+                        @if (timelineSteps().length > 0) {
+                          @for (step of timelineSteps(); track step.id) {
+                            <div class="timeline-step">
+                              <atr-badge
+                                [tone]="step.status === 'ok' ? 'success' : step.status === 'failed' ? 'error' : 'warning'"
+                                appearance="soft"
+                                size="small"
+                              >
+                                {{ step.stage }}
+                              </atr-badge>
+                              <span class="aiv-mono" style="font-size: 0.74rem;">{{ step.event }}</span>
+                              <span style="font-size: 0.8rem; flex: 1;">{{ step.message }}</span>
+                              @if (step.durationMs != null) {
+                                <span class="aiv-muted aiv-mono" style="font-size: 0.72rem;">{{ step.durationMs }} ms</span>
+                              }
+                            </div>
+                          }
+                        } @else {
+                          <span class="aiv-muted" style="font-size: 0.78rem;">Sin etapas detalladas registradas para esta sesión.</span>
+                        }
+                      </div>
                     }
                   </div>
                 }
@@ -222,7 +339,7 @@ import {
               <atr-empty-state
                 appearance="compact"
                 title="Sin sesiones registradas"
-                description="Cuando inicies sesión como propietario y pulses 'Subir cambios', 'Bajar cambios' o 'Sincronizar ahora', aquí aparecerá el detalle de cada sesión."
+                description="Pulsa 'Sincronizar ahora' o 'Reconciliar' para auditar y respaldar tus recursos autorizados mediante paquetes ZIP."
               />
             }
           </div>
@@ -246,74 +363,112 @@ import {
         letter-spacing: 0.04em;
       }
       .stat-inner strong {
-        font-size: 1.25rem;
+        font-size: 1.2rem;
       }
       .stat-inner .small-val {
-        font-size: 0.86rem;
-        font-weight: 600;
+        font-size: 0.88rem;
       }
       .card-inner {
-        padding: 16px 18px;
+        padding: 16px;
         display: flex;
         flex-direction: column;
         gap: 10px;
       }
       .card-inner h2 {
         margin: 0;
-        font-size: 0.96rem;
-        font-weight: 700;
+        font-size: 0.94rem;
+      }
+      .metrics-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 0.8rem;
+        color: var(--aiv-text-muted);
       }
       .sessions-list {
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
       }
       .session-item {
-        padding: 10px 12px;
+        padding: 12px;
         border: 1px solid var(--aiv-border);
-        border-radius: 8px;
+        border-radius: var(--aiv-radius-sm);
         background: var(--aiv-surface-alt);
         display: flex;
         flex-direction: column;
-        gap: 5px;
-        font-size: 0.84rem;
+        gap: 8px;
       }
-      .session-group {
-        padding-left: 8px;
+      .counters-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
       }
-      .group-title {
-        font-size: 0.76rem;
-        font-weight: 600;
+      @media (max-width: 760px) {
+        .counters-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .counter-box {
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: var(--aiv-surface);
+        border: 1px solid var(--aiv-border);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .counter-title {
+        font-size: 0.74rem;
+        font-weight: 700;
+      }
+      .counter-box small {
+        font-size: 0.74rem;
         color: var(--aiv-text-muted);
       }
-      .entry {
-        font-size: 0.8rem;
-        color: var(--aiv-text-muted);
-        padding-left: 8px;
+      .timeline-box {
+        border-top: 1px solid var(--aiv-border);
+        padding-top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .timeline-step {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
       }
     `,
   ],
 })
 export class SyncCenterComponent implements OnInit {
   readonly api = inject(AivoraApiService);
+  readonly Math = Math;
+
   readonly status = signal<SyncStatusWithDevice | null>(null);
   readonly sessions = signal<SyncSessionRecord[]>([]);
-  readonly message = signal('');
-  readonly errorMsg = signal('');
+  readonly storage = signal<StorageOverview | null>(null);
+  readonly expandedSessionId = signal<string | null>(null);
+  readonly timelineSteps = signal<SyncTimelineStep[]>([]);
+  readonly message = signal<string | null>(null);
+  readonly errorMsg = signal<string | null>(null);
 
   deviceNameDraft = '';
 
-  ngOnInit(): void {
-    void this.load();
+  async ngOnInit(): Promise<void> {
+    await this.refresh();
   }
 
-  async load(): Promise<void> {
-    const [st, sessions] = await Promise.all([
+  async refresh(): Promise<void> {
+    const [st, sess, stor] = await Promise.all([
       this.api.getSyncStatus(),
       this.api.listSyncSessions(),
+      this.api.getStorageOverview().catch(() => null),
     ]);
     this.status.set(st);
-    this.sessions.set(sessions);
+    this.sessions.set(sess);
+    this.storage.set(stor);
     this.deviceNameDraft = st.deviceName ?? '';
   }
 
@@ -321,39 +476,71 @@ export class SyncCenterComponent implements OnInit {
     if (!this.deviceNameDraft.trim()) return;
     await this.api.setDeviceName(this.deviceNameDraft.trim());
     this.message.set('Nombre de dispositivo guardado.');
-    await this.load();
+    await this.refresh();
   }
 
   async run(direction: 'push' | 'pull' | 'both'): Promise<void> {
-    this.errorMsg.set('');
-    this.message.set('');
+    this.message.set(null);
+    this.errorMsg.set(null);
     try {
       const res = await this.api.runSync(direction);
-      this.message.set(
-        `Sincronización (${direction}) completada: ↑ ${res.pushed} subidos · ↓ ${res.pulledResources} descargados · ${res.conflicts} conflictos.`
-      );
-      await this.load();
+      this.message.set(res.session.summaryText);
+      await this.refresh();
     } catch (err) {
       this.errorMsg.set((err as Error).message);
-      await this.load();
+      await this.refresh();
     }
+  }
+
+  async reconcile(): Promise<void> {
+    this.message.set(null);
+    this.errorMsg.set(null);
+    try {
+      const res = await this.api.reconcileSync();
+      this.message.set(
+        `Reconciliación: ${res.rebuiltFromLocalFiles} reconstruido(s) localmente, ${res.queuedForPush} subido(s), ${res.recoveredFromRemote} materializado(s), ${res.metadataOnlyDetected} sin ZIP remoto.`
+      );
+      await this.refresh();
+    } catch (err) {
+      this.errorMsg.set((err as Error).message);
+      await this.refresh();
+    }
+  }
+
+  async toggleTimeline(sessionId: string): Promise<void> {
+    if (this.expandedSessionId() === sessionId) {
+      this.expandedSessionId.set(null);
+      this.timelineSteps.set([]);
+      return;
+    }
+    this.expandedSessionId.set(sessionId);
+    const steps = await this.api.getSessionTimeline(sessionId).catch(() => []);
+    this.timelineSteps.set(steps);
   }
 
   async logout(): Promise<void> {
     await this.api.logoutCloud();
-    this.message.set('Sesión remota cerrada.');
-    await this.load();
+    this.message.set('Sesión cerrada. Aivora continúa en modo local.');
+    await this.refresh();
+  }
+
+  sessionPres(status: string) {
+    return getSyncSessionStatusPresentation(status);
+  }
+
+  directionLabel(dir: string): string {
+    if (dir === 'push') return 'Subida (Push)';
+    if (dir === 'pull') return 'Bajada (Pull)';
+    if (dir === 'reconcile') return 'Reconciliación';
+    return 'Bidireccional';
+  }
+
+  fmtBytes(b: number): string {
+    return formatBytes(b);
   }
 
   formatDate(iso: string | null): string {
     if (!iso) return 'Nunca';
-    try {
-      return new Date(iso).toLocaleString('es-CO', {
-        dateStyle: 'short',
-        timeStyle: 'short',
-      });
-    } catch {
-      return iso;
-    }
+    return new Date(iso).toLocaleString();
   }
 }

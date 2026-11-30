@@ -8,6 +8,7 @@ import {
 import type { LocalRuntimeConfig } from '../config.js';
 import type { LocalDatabase } from '../db/database.js';
 import type { AgentAdaptersService } from './agent-adapters.service.js';
+import type { ResourceEngineService } from './resource-engine.service.js';
 import type { SyncClientService } from './sync-client.service.js';
 
 function getDirBytes(dir: string): number {
@@ -33,7 +34,8 @@ export class HealthService {
     private readonly db: LocalDatabase,
     private readonly config: LocalRuntimeConfig,
     private readonly adapters: AgentAdaptersService,
-    private readonly syncClient: SyncClientService
+    private readonly syncClient: SyncClientService,
+    private readonly resourceEngine?: ResourceEngineService
   ) {}
 
   getOverview(): HealthOverview {
@@ -156,6 +158,101 @@ export class HealthService {
         actionLabel: 'Revisar MCP Manager',
         actionRoute: '/mcp',
         evidence: `${unauthMcp} servidor(es) con authorized=0`,
+      });
+    }
+
+    // 5. Remote metadata-only resources without ZIP (macOS defect detection)
+    const missingZipCount = count(
+      "SELECT COUNT(*) as c FROM remote_archive_state WHERE has_archive = 0 AND last_error_code = 'REMOTE_ARCHIVE_MISSING'"
+    );
+    if (missingZipCount > 0) {
+      issues.push({
+        id: 'sync-remote-archive-missing',
+        severity: 'error',
+        category: 'sync',
+        title: `${missingZipCount} recurso(s) remotos sin paquete ZIP`,
+        description:
+          'Existen metadatos en Cloudflare pero falta el archivo ZIP comprimido. No se pueden recuperar en otros dispositivos.',
+        cause: 'Sincronización previa basada solo en metadatos o respaldo incompleto.',
+        impact: 'Un dispositivo nuevo no podrá materializar estos recursos.',
+        actionLabel: 'Ir a Sincronización y Reconciliar',
+        actionRoute: '/sync',
+        evidence: `${missingZipCount} registro(s) con REMOTE_ARCHIVE_MISSING`,
+      });
+    }
+
+    // 6. Local remote-authorized resources without confirmed remote ZIP (Windows scenario)
+    const unbackedLocalCount = count(
+      `SELECT COUNT(*) as c FROM resources r
+       JOIN organizations o ON o.id = r.organization_id
+       LEFT JOIN remote_archive_state ras ON ras.resource_id = r.id
+       WHERE r.sync_policy = 'remote-authorized' AND o.sync_policy = 'remote-authorized'
+         AND (ras.resource_id IS NULL OR ras.has_archive = 0)`
+    );
+    if (unbackedLocalCount > 0) {
+      issues.push({
+        id: 'sync-local-unbacked',
+        severity: 'warning',
+        category: 'sync',
+        title: `${unbackedLocalCount} recurso(s) locales sin respaldo ZIP confirmado`,
+        description:
+          'Estos recursos están disponibles localmente y autorizados para nube, pero aún no tienen un ZIP confirmado en Cloudflare.',
+        cause: 'Importación reciente o respaldo remoto aún no confirmado.',
+        impact: 'No estarán disponibles en otros equipos hasta subir su paquete ZIP.',
+        actionLabel: 'Subir respaldos en Sincronización',
+        actionRoute: '/sync',
+        evidence: `${unbackedLocalCount} recurso(s) remote-authorized sin has_archive=1`,
+      });
+    }
+
+    // 7. Unresolved sync conflicts
+    if (syncStatus.conflictsCount > 0) {
+      issues.push({
+        id: 'sync-conflicts',
+        severity: 'error',
+        category: 'sync',
+        title: `${syncStatus.conflictsCount} conflicto(s) de sincronización pendientes`,
+        description: 'Se detectaron conflictos de versión o revisión remota.',
+        cause: 'Publicaciones concurrentes o misma versión con contenido distinto.',
+        impact: 'Los recursos en conflicto no se sincronizarán hasta resolverse.',
+        actionLabel: 'Revisar en Sincronización',
+        actionRoute: '/sync',
+        evidence: `${syncStatus.conflictsCount} conflicto(s) sin resolver`,
+      });
+    }
+
+    // 8. Unregistered local directories (files without SQLite record)
+    if (this.resourceEngine) {
+      const orphans = this.resourceEngine.scanUnregisteredLocalDirs();
+      if (orphans.length > 0) {
+        issues.push({
+          id: 'storage-orphan-files',
+          severity: 'warning',
+          category: 'storage',
+          title: `${orphans.length} directorio(s) locales sin registro en SQLite`,
+          description: 'Existen archivos en el directorio de versiones que no figuran en el catálogo SQLite.',
+          cause: 'Interrupción durante importación o restauración parcial.',
+          impact: 'Ocupan espacio sin ser visibles en el Marketplace.',
+          actionLabel: 'Ejecutar Reconciliación',
+          actionRoute: '/sync',
+          evidence: orphans.map((o) => o.resourceId).slice(0, 5).join(', '),
+        });
+      }
+    }
+
+    // 9. Last sync error (auth / TLS / network)
+    if (syncStatus.lastError) {
+      issues.push({
+        id: 'sync-last-error',
+        severity: 'error',
+        category: 'sync',
+        title: `Último error de sincronización (${syncStatus.lastErrorCode || 'ERROR'})`,
+        description: syncStatus.lastError,
+        cause: 'Error reportado en la última operación de sincronización.',
+        impact: 'La sincronización puede estar incompleta.',
+        actionLabel: 'Ver Centro de Logs',
+        actionRoute: '/logs',
+        evidence: syncStatus.lastErrorCode || 'SYNC_ERROR',
       });
     }
 

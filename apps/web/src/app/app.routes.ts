@@ -104,6 +104,11 @@ export const routes: Routes = [
           import('./features/sync/sync-center.component').then((m) => m.SyncCenterComponent),
       },
       {
+        path: 'logs',
+        loadComponent: () =>
+          import('./features/logs/logs-center.component').then((m) => m.LogsCenterComponent),
+      },
+      {
         path: 'docs',
         loadComponent: () =>
           import('./features/docs/docs-cdk.component').then((m) => m.DocsCdkComponent),

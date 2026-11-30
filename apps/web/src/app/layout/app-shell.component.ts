@@ -152,6 +152,12 @@ interface NavGroup {
               }
             }
           </a>
+          <a routerLink="/logs" routerLinkActive="active" class="nav-item" title="Centro de logs">
+            <atr-icon name="activity" size="small" />
+            @if (!sidebarCollapsed()) {
+              <span>Centro de logs</span>
+            }
+          </a>
           <a routerLink="/docs" routerLinkActive="active" class="nav-item" title="Documentación y CDK">
             <atr-icon name="file-code" size="small" />
             @if (!sidebarCollapsed()) {

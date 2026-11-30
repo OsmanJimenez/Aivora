@@ -16,13 +16,26 @@ export interface SafeZipResult {
   warnings: string[];
 }
 
+export interface ZipLimitsOverride {
+  maxZipBytes?: number;
+  maxExtractedBytes?: number;
+  maxSingleFileBytes?: number;
+  maxZipFiles?: number;
+}
+
 export async function extractZipSafely(
   zipBuffer: Buffer,
-  config: LocalRuntimeConfig
+  config: LocalRuntimeConfig,
+  limits?: ZipLimitsOverride
 ): Promise<SafeZipResult> {
-  if (zipBuffer.length > config.maxZipBytes) {
+  const maxZipBytes = limits?.maxZipBytes ?? config.maxZipBytes;
+  const maxExtractedBytes = limits?.maxExtractedBytes ?? config.maxExtractedBytes;
+  const maxSingleFileBytes = limits?.maxSingleFileBytes ?? 5_000_000;
+  const maxZipFiles = limits?.maxZipFiles ?? config.maxZipFiles;
+
+  if (zipBuffer.length > maxZipBytes) {
     throw new Error(
-      `El archivo ZIP excede el tamaño máximo permitido (${Math.round(config.maxZipBytes / 1024 / 1024)} MB).`
+      `El archivo ZIP excede el tamaño máximo permitido (${maxZipBytes} bytes).`
     );
   }
 
@@ -77,8 +90,8 @@ export async function extractZipSafely(
         }
         seenLower.add(lower);
 
-        if (files.length >= config.maxZipFiles) {
-          return fail(`El ZIP supera el límite máximo de ${config.maxZipFiles} archivos.`);
+        if (files.length >= maxZipFiles) {
+          return fail(`El ZIP supera el límite máximo de ${maxZipFiles} archivos.`);
         }
 
         if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(norm.normalized)) {
@@ -91,14 +104,20 @@ export async function extractZipSafely(
           }
 
           const chunks: Buffer[] = [];
+          let fileBytes = 0;
           readStream.on('data', (chunk: Buffer) => {
+            fileBytes += chunk.length;
             totalBytes += chunk.length;
-            if (totalBytes > config.maxExtractedBytes) {
+            if (fileBytes > maxSingleFileBytes) {
               readStream.destroy();
               return fail(
-                `Protección ZIP bomb: el contenido descomprimido supera el límite de ${Math.round(
-                  config.maxExtractedBytes / 1024 / 1024
-                )} MB.`
+                `El archivo ${norm.normalized} supera el límite individual descomprimido de ${maxSingleFileBytes} bytes.`
+              );
+            }
+            if (totalBytes > maxExtractedBytes) {
+              readStream.destroy();
+              return fail(
+                `Protección ZIP bomb: el contenido descomprimido supera el límite de ${maxExtractedBytes} bytes.`
               );
             }
             chunks.push(chunk);
@@ -141,11 +160,19 @@ export function stripCommonTopFolder(files: ExtractedFile[]): ExtractedFile[] {
   }));
 }
 
-export async function createZipFromFiles(files: ExtractedFile[]): Promise<Buffer> {
+export async function createZipFromFiles(
+  files: ExtractedFile[],
+  options?: { deterministic?: boolean }
+): Promise<Buffer> {
   return new Promise((resolvePromise, rejectPromise) => {
     const zipfile = new yazl.ZipFile();
-    for (const file of files) {
-      zipfile.addBuffer(file.content, file.relativePath);
+    const ordered = [...files].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    const fixedDate = options?.deterministic ? new Date(Date.UTC(2026, 0, 1, 0, 0, 0)) : undefined;
+    for (const file of ordered) {
+      zipfile.addBuffer(file.content, file.relativePath, {
+        compress: true,
+        ...(fixedDate ? { mtime: fixedDate } : {}),
+      });
     }
     zipfile.end();
 

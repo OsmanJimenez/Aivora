@@ -1064,6 +1064,28 @@ const MIME_TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
 };
 
+// Kill-switch para navegadores que aún tengan registrado el antiguo ngsw-worker.js de PWA
+app.get('/ngsw-worker.js', () => {
+  const killSwitch = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((k) => caches.delete(k)));
+    await self.registration.unregister();
+    const clients = await self.clients.matchAll({ type: 'window' });
+    for (const client of clients) client.navigate(client.url);
+  })());
+});
+`;
+  return new Response(killSwitch, {
+    headers: {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    },
+  });
+});
+
 app.get('*', (c) => {
   if (!config.webDistDir || !existsSync(config.webDistDir)) {
     return c.text(
@@ -1078,9 +1100,13 @@ app.get('*', (c) => {
   if (isPathInside(config.webDistDir, candidate) && existsSync(candidate) && statSync(candidate).isFile()) {
     const ext = extname(candidate).toLowerCase();
     const content = readFileSync(candidate);
-    return new Response(new Uint8Array(content), {
-      headers: { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' },
-    });
+    const headers: Record<string, string> = {
+      'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+    };
+    if (ext === '.html') {
+      headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+    }
+    return new Response(new Uint8Array(content), { headers });
   }
 
   // Never mask missing static assets (.svg, .js, .css, .png, etc.) with index.html
@@ -1091,7 +1117,10 @@ app.get('*', (c) => {
   const indexFile = join(config.webDistDir, 'index.html');
   if (existsSync(indexFile)) {
     return new Response(readFileSync(indexFile, 'utf8'), {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      },
     });
   }
 

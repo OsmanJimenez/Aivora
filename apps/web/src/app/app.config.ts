@@ -1,7 +1,6 @@
-import { ApplicationConfig, isDevMode, provideBrowserGlobalErrorListeners } from '@angular/core';
+import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
-import { provideServiceWorker } from '@angular/service-worker';
 import { provideAtralume } from '@osmanjimenez/atralume';
 import { ATRALUME_BUILTIN_ICONS, provideAtralumeIcons } from '@osmanjimenez/atralume/icon';
 import { AIVORA_ICONS } from './core/icons/aivora-icons';
@@ -20,9 +19,5 @@ export const appConfig: ApplicationConfig = {
     provideHttpClient(),
     provideAtralume(),
     provideAtralumeIcons(AIVORA_MERGED_ICONS),
-    provideServiceWorker('ngsw-worker.js', {
-      enabled: !isDevMode(),
-      registrationStrategy: 'registerWhenStable:30000',
-    }),
   ],
 };

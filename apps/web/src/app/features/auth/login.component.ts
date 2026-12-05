@@ -83,14 +83,22 @@ import { AivoraApiService } from '../../core/aivora-api.service';
           </div>
         </div>
       </atr-card>
+
+      <footer class="auth-credit">
+        © {{ currentYear }} Aivora · Desarrollado por
+        <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">Osman Jiménez</a>
+      </footer>
     </main>
   `,
   styles: [
     `
       .auth-page {
         min-height: 100dvh;
-        display: grid;
-        place-items: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1rem;
         padding: 1.5rem 1rem;
         background:
           radial-gradient(600px circle at 50% 0%, var(--aiv-primary-soft), transparent 65%),
@@ -199,12 +207,27 @@ import { AivoraApiService } from '../../core/aivora-api.service';
         color: var(--aiv-text-subtle);
         font-size: 0.75rem;
       }
+      .auth-credit {
+        font-size: 0.78rem;
+        color: var(--aiv-text-subtle);
+        text-align: center;
+      }
+      .auth-credit a {
+        color: var(--aiv-text-muted);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .auth-credit a:hover {
+        color: var(--aiv-primary);
+        text-decoration: underline;
+      }
     `,
   ],
 })
 export class LoginComponent {
   readonly api = inject(AivoraApiService);
   private readonly router = inject(Router);
+  readonly currentYear = new Date().getFullYear();
 
   email = '';
   password = '';

@@ -267,7 +267,17 @@ interface NavGroup {
         }
 
         <main class="content-scroll">
-          <router-outlet />
+          <div class="content-body">
+            <router-outlet />
+          </div>
+          <footer class="app-footer">
+            <span>
+              © {{ currentYear }} Aivora · Desarrollado por
+              <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">
+                Osman Jiménez
+              </a>
+            </span>
+          </footer>
         </main>
       </div>
     </div>
@@ -623,6 +633,28 @@ interface NavGroup {
       .content-scroll {
         flex: 1;
         overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+      }
+      .content-body {
+        flex: 1 0 auto;
+      }
+      .app-footer {
+        flex-shrink: 0;
+        border-top: 1px solid var(--aiv-border);
+        padding: 12px 20px;
+        text-align: center;
+        font-size: 0.78rem;
+        color: var(--aiv-text-subtle);
+      }
+      .app-footer a {
+        color: var(--aiv-text-muted);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .app-footer a:hover {
+        color: var(--aiv-primary);
+        text-decoration: underline;
       }
     `,
   ],
@@ -630,6 +662,7 @@ interface NavGroup {
 export class AppShellComponent {
   readonly api = inject(AivoraApiService);
   private readonly router = inject(Router);
+  readonly currentYear = new Date().getFullYear();
   readonly sidebarCollapsed = signal(false);
   readonly syncToast = signal<string | null>(null);
   readonly orgMenuOpen = signal(false);

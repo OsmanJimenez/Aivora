@@ -86,7 +86,7 @@ import { AivoraApiService } from '../../core/aivora-api.service';
 
       <footer class="auth-credit">
         © {{ currentYear }} Aivora · Desarrollado por
-        <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">Osman Jiménez</a>
+        <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">Osman Jimenez</a>
       </footer>
     </main>
   `,

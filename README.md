@@ -135,5 +135,5 @@ Aivora está diseñado para operar al **100 % en capas gratuitas**:
 
 ## Autor
 
-**Osman Armando Jiménez Cortés**  
+**Osman Armando Jimenez Cortes**  
 [Portafolio](https://osmanjimenez.com/) · [GitHub](https://github.com/OsmanJimenez)

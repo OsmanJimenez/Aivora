@@ -274,7 +274,7 @@ interface NavGroup {
             <span>
               © {{ currentYear }} Aivora · Desarrollado por
               <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">
-                Osman Jiménez
+                Osman Jimenez
               </a>
             </span>
           </footer>

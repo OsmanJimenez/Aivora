@@ -1,0 +1,16 @@
+# Aivora
+
+> Plataforma para gestionar recursos reutilizables de agentes de IA: skills, arquetipos, reglas y conocimiento. Reúne un catálogo versionado, un compositor de instrucciones y herramientas para integrar recursos en entornos de desarrollo.
+
+Los recursos utilizan archivos SKILL.md, ARCHETYPE.md, RULE.md y KNOWLEDGE.md. El runtime local Node.js con SQLite permite desarrollar paquetes ZIP, revisar diferencias, materializar recursos mediante adaptadores y gestionar servidores MCP. La aplicación web pública ofrece un modo autenticado con sincronización autorizada; no sustituye las operaciones del runtime local.
+
+## Aplicación y documentación
+
+- [Abrir Aivora](https://osmanjimenez.github.io/Aivora/): Interfaz web pública, con catálogo y gestión de recursos.
+- [README](https://raw.githubusercontent.com/OsmanJimenez/Aivora/main/README.md): Tipos de recursos, capacidades y arranque del runtime local.
+- [Arquitectura](https://raw.githubusercontent.com/OsmanJimenez/Aivora/main/documentation/architecture/ARCHITECTURE.md): Separación de contratos, frontend y runtime local.
+- [Decisión sobre runtime local y SQLite](https://raw.githubusercontent.com/OsmanJimenez/Aivora/main/documentation/decisions/ADR-001-local-runtime-sqlite.md): Justificación y alcance de la persistencia local.
+
+## Optional
+
+- [Repositorio](https://github.com/OsmanJimenez/Aivora): Código del proyecto y kit de desarrollo de contenido.
